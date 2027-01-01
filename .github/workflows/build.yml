@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       mesa_sdk_url:
-        description: 'URL of the Mesa 26.2 unified Horizon SDK zip.'
+        description: 'URL of the Mesa unified Horizon SDK zip.'
+        required: true
+        type: string
+      mesa_sdk_sha256:
+        description: 'SHA256 checksum of the Mesa SDK zip.'
         required: true
         type: string
       version:
@@ -37,7 +41,7 @@ jobs:
       - name: Stage unified Mesa SDK
         env:
           MESA_SDK_URL: ${{ inputs.mesa_sdk_url }}
-          MESA_SDK_SHA256: 29AB2E0DED0CF7C74014D9C0FDBF1A27B6682FFD0E9ECCC1A1688F8F17F09411
+          MESA_SDK_SHA256: ${{ inputs.mesa_sdk_sha256 }}
         run: |
           curl --fail --location --retry 3 "$MESA_SDK_URL" --output /tmp/mesa-sdk.zip
           echo "$MESA_SDK_SHA256 */tmp/mesa-sdk.zip" | sha256sum --check --strict
@@ -45,6 +49,13 @@ jobs:
           python3 -m zipfile -e /tmp/mesa-sdk.zip mesa-install
           test -f mesa-install/opt/devkitpro/portlibs/switch/lib/libEGL.a
           test -f mesa-install/opt/devkitpro/portlibs/switch/lib/libGLESv2.a
+
+      - name: Make libelf stubs
+        run: |
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm mesa-install/opt/devkitpro/portlibs/switch/lib/*.a \
+            | awk '$1=="U" && $2 ~ /^g?elf(32|64)?_/ {print "long " $2 "(void){return 0;}"}' \
+            | sort -u > source/elf_stub.c
+          cat source/elf_stub.c
 
       - name: Build
         run: make
@@ -56,7 +67,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gtasa_nx
-          path: gtasa_nx.nro
+          path: |
+            gtasa_nx.nro
+            gtasa_nx.elf
           if-no-files-found: error
 
   release:
