@@ -50,12 +50,8 @@ jobs:
           test -f mesa-install/opt/devkitpro/portlibs/switch/lib/libEGL.a
           test -f mesa-install/opt/devkitpro/portlibs/switch/lib/libGLESv2.a
 
-      - name: Make libelf stubs
-        run: |
-          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm mesa-install/opt/devkitpro/portlibs/switch/lib/*.a \
-            | awk '$1=="U" && $2 ~ /^g?elf(32|64)?_/ {print "long " $2 "(void){return 0;}"}' \
-            | sort -u > source/elf_stub.c
-          cat source/elf_stub.c
+      - name: Reindex libvulkan
+        run: /opt/devkitpro/devkitA64/bin/aarch64-none-elf-ranlib -D mesa-install/opt/devkitpro/portlibs/switch/lib/libvulkan.a
 
       - name: Build
         run: make
