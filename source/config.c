@@ -21,6 +21,7 @@
   CONFIG_VAR_INT(auto_boot_delay); \
   CONFIG_VAR_INT(ps2_corona_rotation); \
   CONFIG_VAR_INT(ps2_color_filter); \
+  CONFIG_VAR_INT(bloom); \
   CONFIG_VAR_INT(sprint_any_surface); \
   CONFIG_VAR_INT(remove_air_resistance); \
   CONFIG_VAR_INT(show_wanted_stars); \
@@ -56,6 +57,7 @@ int read_config(const char *file) {
   config.auto_boot_delay = 3;
   config.ps2_corona_rotation = 1; // PS2 corona rotation on by default
   config.ps2_color_filter = 1;    // PS2 color filter on by default
+  config.bloom = 1;               // post-process bloom on by default
   config.sprint_any_surface = 0;    // off by default (stock)
   config.remove_air_resistance = 0; // off by default (stock)
   config.show_wanted_stars = 0;     // off by default (stock: stars only when wanted)
