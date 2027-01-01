@@ -68,7 +68,7 @@ LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*
 LDFLAGS += -Wl,--wrap=eglSwapBuffers,--wrap=eglGetProcAddress,--wrap=__libnx_exit
 
 LIBS	:= -lopenal -lSDL2_image -ljpeg -lpng -lwebp -lSDL2 -lmpg123 \
-			-lEGL -lGLESv2 -lglapi -lvulkan -lelf -lexpat -lzstd -lz -lnx -lm
+			-lEGL -lGLESv2 -lglapi -lvulkan -lexpat -lzstd -lz -lnx -lm
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
