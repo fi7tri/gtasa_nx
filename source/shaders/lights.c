@@ -99,6 +99,8 @@ void lights_patch(so_module *game) {
   if (!config.light_debug)
     return;
   coronas = sym(game, "_ZN8CCoronas8aCoronasE");
+  hours = sym(game, "_ZN6CClock18ms_nGameClockHoursE");
+  minutes = sym(game, "_ZN6CClock20ms_nGameClockMinutesE");
   near_z = sym(game, "_ZN5CDraw13ms_fNearClipZE");
   far_z = sym(game, "_ZN5CDraw12ms_fFarClipZE");
   fov = sym(game, "_ZN5CDraw7ms_fFOVE");
@@ -265,7 +267,19 @@ static struct light {
   int used, missing;
 } tracked[TRACKED];
 
+static const uint8_t *hours, *minutes; /* the game clock */
+
+/* 0 by day, 1 at night: lamps come on 19:30-20:00, go off 06:00-06:30 */
+static float night(void) {
+  if (!hours || !minutes)
+    return 1.0f;
+  float t = *hours + *minutes / 60.0f;
+  float k = t >= 12.0f ? (t - 19.5f) * 2.0f : (6.5f - t) * 2.0f;
+  return k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+}
+
 static void track(void) {
+  float dark = night();
   for (int t = 0; t < TRACKED; t++)
     tracked[t].missing++;
   for (int i = 0; i < CORONAS; i++) {
@@ -298,7 +312,7 @@ static void track(void) {
     l->radius = radius > 26.0f ? 26.0f : radius;
     l->missing = 0;
     for (int j = 0; j < 3; j++)
-      l->goal[j] = c[56 + j] * power * c[59] / 255.0f / 255.0f;
+      l->goal[j] = dark * c[56 + j] * power * c[59] / 255.0f / 255.0f;
   }
   for (int t = 0; t < TRACKED; t++) {
     struct light *l = &tracked[t];
@@ -474,11 +488,12 @@ void lights_apply(int scene_fb) {
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_DST_COLOR, GL_ONE);
   }
-  glUniform1f(ugain, 1.0f);
+  float dim = config.ps2_color_filter ? 0.65f : 1.0f;
+  glUniform1f(ugain, dim);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   if (mode == 1) { /* second pass so near-black roads still catch light */
     glBlendFunc(GL_ONE, GL_ONE);
-    glUniform1f(ugain, LIFT);
+    glUniform1f(ugain, LIFT * dim);
     glDrawArrays(GL_TRIANGLES, 0, 3);
   }
 
