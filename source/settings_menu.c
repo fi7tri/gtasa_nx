@@ -247,7 +247,7 @@ static int bloom_level(void) {
   return config.bloom < 0 || config.bloom > 4 ? 0 : config.bloom;
 }
 
-static const char *const lighting_names[3] = { "OFF", "ON", "DEPTH" };
+static const char *const lighting_names[3] = { "OFF", "ON", "TRACE" };
 
 static int lighting_mode(void) {
   return config.light_debug < 0 || config.light_debug > 2 ? 0 : config.light_debug;
