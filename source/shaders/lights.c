@@ -34,14 +34,18 @@ static void *sym(so_module *m, const char *name) {
 #define HEAD_BACK 6.0f  /* fallback: metres from pool centre back to the lamps */
 #define HEAD_NOSE 1.5f  /* metres ahead of the vehicle's centre (cars and bikes) */
 #define HEAD_RANGE 30.0f
-#define HEAD_POWER 1.3f
+#define HEAD_POWER 1.5f
 static struct { float pos[3], dir[3], cone, power; } heads[HEADLIGHTS];
+static uintptr_t single_lamp; /* CVehicle::DoHeadLightReflectionSingle */
 static uintptr_t bike_type, bmx_type; /* C++ type tags of two-wheelers */
 static int head_count;
 
 static void headlight(void *vehicle, int id, void *texture, const float *pos,
                       float front_x, float front_y, float side_x, float side_y,
                       int r, int g, int b, float max_angle) {
+  /* one lamp: a bike, or a car with a broken headlight */
+  uintptr_t from = (uintptr_t)__builtin_return_address(0);
+  int one = single_lamp && from - single_lamp < 0x170;
   float len = sqrtf(front_x * front_x + front_y * front_y);
   if (head_count >= HEADLIGHTS || len < 0.01f)
     return;
@@ -73,21 +77,26 @@ static void headlight(void *vehicle, int id, void *texture, const float *pos,
     d[2] = -0.12f;
   }
   uintptr_t type = vehicle ? *(const uintptr_t *)vehicle : 0;
-  heads[head_count].cone = 0.88f; /* about 28 degrees each side */
+  heads[head_count].cone = 0.70f; /* wide, faded all the way for a round beam */
   heads[head_count].power = 1.0f;
-  if (at && type != bike_type && type != bmx_type &&
-      head_count + 1 < HEADLIGHTS) {
+  int car = at && type != bike_type && type != bmx_type;
+  if (car) {
     const float *right = (const float *)m;
-    heads[head_count].cone = 0.80f; /* wider: about 37 degrees */
     heads[head_count].power = 0.8f; /* blended, so overlap stays gentle */
     for (int j = 0; j < 3; j++)
       o[j] += fwd[j] * CAR_FORWARD;
-    heads[head_count + 1] = heads[head_count];
-    for (int j = 0; j < 3; j++) {
-      heads[head_count + 1].pos[j] = o[j] + right[j] * LAMP_APART;
-      o[j] -= right[j] * LAMP_APART;
+    if (one) { /* the game shifts the pool towards the lamp that still works */
+      float off = (pos[0] - at[0]) * right[0] + (pos[1] - at[1]) * right[1];
+      for (int j = 0; j < 3; j++)
+        o[j] += right[j] * (off < 0.0f ? -LAMP_APART : LAMP_APART);
+    } else if (head_count + 1 < HEADLIGHTS) {
+      heads[head_count + 1] = heads[head_count];
+      for (int j = 0; j < 3; j++) {
+        heads[head_count + 1].pos[j] = o[j] + right[j] * LAMP_APART;
+        o[j] -= right[j] * LAMP_APART;
+      }
+      head_count++;
     }
-    head_count++;
   }
   head_count++;
 }
@@ -110,6 +119,8 @@ void lights_patch(so_module *game) {
     bike_type = so_find_addr_rx(game, "_ZTV5CBike") + 16;
   if (sym(game, "_ZTV4CBmx"))
     bmx_type = so_find_addr_rx(game, "_ZTV4CBmx") + 16;
+  single_lamp = (uintptr_t)sym(game,
+      "_ZN8CVehicle27DoHeadLightReflectionSingleER7CMatrixh");
   if (sym(game, car))
     hook_arm64((uintptr_t)so_find_addr(game, car), (uintptr_t)headlight);
   if (config.light_debug != 1)
@@ -152,7 +163,7 @@ static const char *FS =
   "if(r>=lp[i].w)continue;"
   "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
   "float c=dot(-L/max(r,0.001),ld[i].xyz);" /* cone: aim, edge */
-  "a*=smoothstep(ld[i].w,mix(ld[i].w,1.0,0.5),c);"
+  "a*=smoothstep(ld[i].w,lp[i].w>28.0?1.0:mix(ld[i].w,1.0,0.5),c);" /* >28: headlight */
   "vec3 add=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);"
   /* screen blend: one light is unchanged, overlaps level off, and the
    * result does not depend on the order of the lights */
@@ -268,12 +279,12 @@ static struct light {
   int used, missing;
 } tracked[TRACKED];
 
-/* 0 by day, 1 at night: lamps come on 19:30-20:00, go off 06:00-06:30 */
+/* 0 by day, 1 at night: lamps come on 20:00-20:30, go off 06:00-06:30 */
 static float night(void) {
   if (!hours || !minutes)
     return 1.0f;
   float t = *hours + *minutes / 60.0f;
-  float k = t >= 12.0f ? (t - 19.5f) * 2.0f : (6.5f - t) * 2.0f;
+  float k = t >= 12.0f ? (t - 20.0f) * 2.0f : (6.5f - t) * 2.0f;
   return k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
 }
 
