@@ -7,10 +7,10 @@
 #include "../config.h"
 #include "shadows.h"
 
-#define MAP 1024
+#define MAP 2048
 #define CASCADES 1             /* one near cascade until the CPU cost is solved */
-#define REACH 45.0f            /* objects further from the camera cast nothing */
-static const float range[2] = {30.0f, 30.0f}; /* half width in metres */
+#define REACH 55.0f            /* objects further from the camera cast nothing */
+static const float range[2] = {22.0f, 22.0f}; /* half width in metres */
 #define STRENGTH 0.45f           /* how much light a shadow removes */
 
 static const float *sun_table;   /* CTimeCycle::m_VectorToSun[16] */
@@ -233,10 +233,10 @@ static const char *FS =
   "out vec4 o;"
   "float look(mat4 m,vec3 w,float half_){"
   "vec3 p=(m*vec4(w,1.0)).xyz*0.5+0.5;"
-  "float s=0.0; vec2 t=vec2(1.0/1024.0);"
-  "for(int x=0;x<2;x++)for(int y=0;y<2;y++)"
-  "s+=texture(sm,vec3(p.xy+(vec2(x,y)-0.5)*t,p.z-0.0003));"
-  "return s*0.25;}"
+  "float s=0.0; vec2 t=vec2(1.0/2048.0);"
+  "for(int x=-1;x<2;x++)for(int y=-1;y<2;y++)"
+  "s+=texture(sm,vec3(p.xy+vec2(x,y)*t,p.z-0.0003));"
+  "return s/9.0;}"
   "void main(){"
   "float d=texelFetch(dt,ivec2(gl_FragCoord.xy),0).r;"
   "vec4 h=inv*vec4(gl_FragCoord.xy/res*2.0-1.0,d*2.0-1.0,1.0);"
