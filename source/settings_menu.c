@@ -23,7 +23,7 @@
 #define PULSE_MAX_SCALE 1.08f
 #define STICK_THRESHOLD 16000
 #define STICK_DEADZONE 8000
-#define NUM_OPTION_ROWS 15
+#define NUM_OPTION_ROWS 18
 #define OPT_BLOOM 12
 #define OPT_VISIBLE_ROWS 9
 
@@ -50,6 +50,9 @@ static const char *const option_labels[NUM_OPTION_ROWS] = {
   "BLOOM",
   "LIGHTING",
   "SUN SHADOWS",
+  "FLAT PED LIGHTING",
+  "SOFT BAKED SHADOWS",
+  "NO SUN SPECULAR",
 };
 
 static int *option_value(int row) {
@@ -65,6 +68,9 @@ static int *option_value(int row) {
   case 9: return &config.mobile_widgets;
   case 10: return &config.fuzzy_seek;
   case 11: return &config.fps_cap_30;
+  case 15: return &config.flat_light;
+  case 16: return &config.soft_baked;
+  case 17: return &config.no_specular;
   default: return NULL;
   }
 }
