@@ -1,51 +1,243 @@
-/* lights.c -- stage 1: find the game's coronas, hide headlight road pools */
+/* lights.c -- stage 2: depth-based point lights placed at the game's coronas */
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #include "../config.h"
 #include "lights.h"
 
 #define CORONAS 64
-#define STRIDE 80 /* aCoronas is 0x1400 bytes: 64 entries of 80 */
+#define STRIDE 80
+#define MAX_LIGHTS 16
+#define POWER 2.5f /* brightness of the added light */
+
+extern void static_shadow_stub(void);
+__attribute__((visibility("hidden"))) uintptr_t static_shadow_page, static_shadow_cont;
 
 static const uint8_t *coronas;
+static const float *near_z, *far_z, *fov;
+static bool (*to_screen)(const float *, float *, float *, float *, bool, bool);
+
+static void *sym(so_module *m, const char *name) {
+  return so_try_find_addr_rx(m, name) ? (void *)so_find_addr_rx(m, name) : 0;
+}
 
 void lights_patch(so_module *game) {
   static const char *car =
       "_ZN8CShadows19StoreCarLightShadowEP8CVehicleiP9RwTextureP7CVectorffffhhhf";
+  static const char *stat =
+      "_ZN8CShadows17StoreStaticShadowEyhP9RwTextureP7CVectorffffshhhfffbf";
   if (!config.light_debug)
     return;
-  if (so_try_find_addr_rx(game, "_ZN8CCoronas8aCoronasE"))
-    coronas = (const uint8_t *)so_find_addr_rx(game, "_ZN8CCoronas8aCoronasE");
-  if (so_try_find_addr_rx(game, car))
+  coronas = sym(game, "_ZN8CCoronas8aCoronasE");
+  near_z = sym(game, "_ZN5CDraw13ms_fNearClipZE");
+  far_z = sym(game, "_ZN5CDraw12ms_fFarClipZE");
+  fov = sym(game, "_ZN5CDraw7ms_fFOVE");
+  to_screen = sym(game, "_ZN7CSprite15CalcScreenCoorsERK5RwV3dPS0_PfS4_bb");
+  if (config.light_debug != 1)
+    return;
+  if (sym(game, car))
     *(uint32_t *)so_find_addr(game, car) = 0xD65F03C0; /* RET */
-  FILE *f = fopen("lights.log", "w");
-  if (f) {
-    fprintf(f, "coronas %s\n", coronas ? "found" : "missing");
-    fclose(f);
+  if (sym(game, stat)) {
+    uintptr_t rx = so_find_addr_rx(game, stat);
+    uint32_t *code = (uint32_t *)so_find_addr(game, stat);
+    if (code[3] == 0xb0001288) { /* only patch the exact libGame.so */
+      static_shadow_page = (rx & ~(uintptr_t)0xfff) + 0x251000;
+      static_shadow_cont = rx + 16;
+      hook_arm64((uintptr_t)code, (uintptr_t)static_shadow_stub);
+    }
   }
 }
 
-void lights_frame(void) {
-  static unsigned frame;
-  static const uint8_t empty[STRIDE];
-  /* every 150 frames (about 5 s at 30 fps), at most 60 snapshots */
-  if (!config.light_debug || !coronas || ++frame % 150 || frame > 150 * 60)
-    return;
-  FILE *f = fopen("lights.log", "a");
-  if (!f)
-    return;
-  fprintf(f, "--- frame %u\n", frame);
+static const char *VS =
+  "#version 300 es\n"
+  "void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
+  "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+static const char *FS =
+  "#version 300 es\n"
+  "precision highp float;"
+  "uniform sampler2D dt; uniform vec2 res; uniform vec3 cam;" /* near far focal */
+  "uniform vec4 lp[16]; uniform vec3 lc[16]; uniform int n; uniform int view;"
+  "out vec4 o;"
+  "void main(){"
+  "float d=texelFetch(dt,ivec2(gl_FragCoord.xy),0).r;"
+  "float z=2.0*cam.x*cam.y/(cam.y+cam.x-(2.0*d-1.0)*(cam.y-cam.x));"
+  "vec3 P=vec3((gl_FragCoord.xy-res*0.5)*z/cam.z,z);"
+  "vec3 N=-normalize(cross(dFdx(P),dFdy(P)));"
+  "if(view==1){o=vec4(vec3(fract(z/10.0)),1.0);return;}"
+  "if(d>=0.99999||z>90.0)discard;"
+  "vec3 sum=vec3(0.0);"
+  "for(int i=0;i<n;i++){vec3 L=lp[i].xyz-P;float r=length(L);"
+  "float a=clamp(1.0-r/lp[i].w,0.0,1.0);"
+  "sum+=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);}"
+  "o=vec4(sum,1.0);}";
+
+static GLuint prog, vao, tex, fbo;
+static GLint ures, ucam, ulp, ulc, un, uview, ok;
+static int W, H;
+
+static GLuint compile(GLenum type, const char *src) {
+  GLuint s = glCreateShader(type);
+  glShaderSource(s, 1, &src, 0);
+  glCompileShader(s);
+  return s;
+}
+
+static void setup(int w, int h) {
+  GLint depth = 0, stencil = 0;
+  if (!prog) {
+    prog = glCreateProgram();
+    glAttachShader(prog, compile(GL_VERTEX_SHADER, VS));
+    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, FS));
+    glLinkProgram(prog);
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    ures = glGetUniformLocation(prog, "res");
+    ucam = glGetUniformLocation(prog, "cam");
+    ulp = glGetUniformLocation(prog, "lp");
+    ulc = glGetUniformLocation(prog, "lc");
+    un = glGetUniformLocation(prog, "n");
+    uview = glGetUniformLocation(prog, "view");
+    glGenVertexArrays(1, &vao);
+    glGenFramebuffers(1, &fbo);
+  } else {
+    glDeleteTextures(1, &tex);
+  }
+  W = w; H = h;
+  /* the copy only works if our depth format matches the screen's */
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH,
+      GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depth);
+  glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL,
+      GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &stencil);
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1,
+      stencil ? GL_DEPTH24_STENCIL8 : depth == 16 ? GL_DEPTH_COMPONENT16
+                                                  : GL_DEPTH_COMPONENT24, w, h);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER,
+      stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+      GL_TEXTURE_2D, tex, 0);
+}
+
+/* pick the nearest lit coronas and move them into view space */
+static int collect(int w, int h, float focal, float *lp, float *lc) {
+  float dist[MAX_LIGHTS];
+  int n = 0;
   for (int i = 0; i < CORONAS; i++) {
     const uint8_t *c = coronas + i * STRIDE;
-    float p[3];
-    if (!memcmp(c, empty, STRIDE))
+    float p[3], s[3], sw, sh, size;
+    if (!c[60]) /* current brightness: 0 = unused or hidden */
       continue;
     memcpy(p, c, sizeof(p));
-    fprintf(f, "%02d %9.1f %9.1f %7.1f |", i, p[0], p[1], p[2]);
-    for (int b = 0; b < STRIDE; b++)
-      fprintf(f, "%s%02x", b % 4 ? "" : " ", c[b]);
-    fputc('\n', f);
+    memcpy(&size, c + 32, sizeof(size));
+    if (p[2] > 400.0f || (fabsf(p[0]) < 5.0f && fabsf(p[1]) < 5.0f))
+      continue; /* sun, moon and screen-space flares */
+    if (!to_screen(p, s, &sw, &sh, false, false) || s[2] > 80.0f)
+      continue;
+    int k = n;
+    if (n == MAX_LIGHTS) {
+      k = 0;
+      for (int j = 1; j < n; j++)
+        if (dist[j] > dist[k]) k = j;
+      if (dist[k] <= s[2]) continue;
+    } else {
+      n++;
+    }
+    float radius = 4.0f + 3.0f * size;
+    float level = POWER * c[60] / 255.0f / 255.0f;
+    dist[k] = s[2];
+    lp[k * 4 + 0] = (s[0] - w * 0.5f) * s[2] / focal;
+    lp[k * 4 + 1] = (h * 0.5f - s[1]) * s[2] / focal;
+    lp[k * 4 + 2] = s[2];
+    lp[k * 4 + 3] = radius > 18.0f ? 18.0f : radius;
+    for (int j = 0; j < 3; j++)
+      lc[k * 3 + j] = c[56 + j] * level;
   }
-  fclose(f);
+  return n;
+}
+
+void lights_frame(EGLDisplay dpy, EGLSurface surf) {
+  static const GLenum caps[] = {GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST,
+                                GL_CULL_FACE, GL_STENCIL_TEST};
+  float lp[MAX_LIGHTS * 4], lc[MAX_LIGHTS * 3];
+  GLboolean on[5], mask[4];
+  GLint op, ov, oa, ot, os, rf, df, vp[4], bf[4], eq[2];
+  EGLint w = 0, h = 0;
+  int mode = config.light_debug;
+
+  if (mode < 1 || mode > 2 || !coronas || !near_z || !far_z || !fov || !to_screen)
+    return;
+  eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
+  eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+  if (w < 4 || h < 4) return;
+  float focal = w * 0.5f / tanf(*fov * 3.14159265f / 360.0f);
+  int n = collect(w, h, focal, lp, lc);
+  if (mode == 1 && !n) return;
+
+  glGetIntegerv(GL_CURRENT_PROGRAM, &op);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &ov);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &oa);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &ot);
+  glGetIntegerv(GL_SAMPLER_BINDING, &os);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rf);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &df);
+  glGetIntegerv(GL_VIEWPORT, vp);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &bf[0]);
+  glGetIntegerv(GL_BLEND_DST_RGB, &bf[1]);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &bf[2]);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &bf[3]);
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &eq[0]);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eq[1]);
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  for (int i = 0; i < 5; i++) {
+    on[i] = glIsEnabled(caps[i]);
+    glDisable(caps[i]);
+  }
+  glColorMask(1, 1, 1, 1);
+  glBindSampler(0, 0);
+
+  if (w != W || h != H) setup(w, h);
+
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+  glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, w, h);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glUseProgram(prog);
+  glBindVertexArray(vao);
+  glUniform2f(ures, w, h);
+  glUniform3f(ucam, *near_z, *far_z, focal);
+  glUniform1i(un, n);
+  glUniform1i(uview, mode == 2);
+  if (n) {
+    glUniform4fv(ulp, n, lp);
+    glUniform3fv(ulc, n, lc);
+  }
+  if (mode == 1) { /* result = scene + scene * light */
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_DST_COLOR, GL_ONE);
+  }
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+
+  glBindVertexArray(ov);
+  glUseProgram(op);
+  glBindTexture(GL_TEXTURE_2D, ot);
+  glBindSampler(0, os);
+  glActiveTexture(oa);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, rf);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, df);
+  glViewport(vp[0], vp[1], vp[2], vp[3]);
+  glBlendEquationSeparate(eq[0], eq[1]);
+  glBlendFuncSeparate(bf[0], bf[1], bf[2], bf[3]);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  for (int i = 0; i < 5; i++)
+    (on[i] ? glEnable : glDisable)(caps[i]);
 }
