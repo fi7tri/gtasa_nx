@@ -20,6 +20,7 @@
 #include <GLES2/gl2.h>
 
 #include "config.h"
+#include "shaders/lights.h"
 #include "util.h"
 #include "error.h"
 #include "so_util.h"
@@ -519,6 +520,7 @@ int main(void) {
   so_resolve(&game_mod, dynlib_functions, dynlib_numfunctions, 1);
 
   patch_game();
+  lights_patch(&game_mod);
 
   resolve_entry_points();
   int (* JNI_OnLoad)(void *vm, void *reserved) = (void *)so_find_addr_rx(&game_mod, "JNI_OnLoad");
