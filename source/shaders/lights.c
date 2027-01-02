@@ -9,8 +9,9 @@
 
 #define CORONAS 64
 #define STRIDE 80
-#define MAX_LIGHTS 16
-#define POWER 1.1f /* brightness of the added light */
+#define MAX_LIGHTS 32
+#define POWER 1.1f        /* streetlamps and headlights */
+#define SIGNAL_POWER 1.4f /* small coronas: traffic and tail lights */ /* brightness of the added light */
 #define LIFT 0.08f /* share added even on very dark surfaces */
 
 extern void static_shadow_stub(void);
@@ -59,7 +60,7 @@ static const char *FS =
   "#version 300 es\n"
   "precision highp float;"
   "uniform sampler2D dt; uniform vec2 res; uniform vec3 cam;" /* near far focal */
-  "uniform vec4 lp[16]; uniform vec3 lc[16]; uniform int n; uniform int view;"
+  "uniform vec4 lp[32]; uniform vec3 lc[32]; uniform int n; uniform int view;"
   "uniform float gain;"
   "out vec4 o;"
   "void main(){"
@@ -75,6 +76,7 @@ static const char *FS =
   "if(d>=0.99999||z>90.0)discard;"
   "vec3 sum=vec3(0.0);"
   "for(int i=0;i<n;i++){vec3 L=lp[i].xyz-P;float r=length(L);"
+  "if(r>=lp[i].w)continue;"
   "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
   "sum+=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);}"
   "o=vec4(sum*gain,1.0);}";
@@ -196,24 +198,26 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
     for (int r = 0; r < 3; r++)
       v[r] = cam_v[r] + cam_m[r][0] * (p[0] - cam_p[0]) +
              cam_m[r][1] * (p[1] - cam_p[1]) + cam_m[r][2] * (p[2] - cam_p[2]);
-    float radius = 4.0f + 8.0f * size;
+    float radius = size < 1.0f ? 8.0f + 6.0f * size : 4.0f + 8.0f * size;
     if (radius > 26.0f) radius = 26.0f;
     float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     if (d > 70.0f || v[2] < -radius)
       continue; /* too far, or cannot reach anything on screen */
+    /* lights behind the camera give up their slot first */
+    float rank = d - radius + (v[2] < 0.0f ? 15.0f : 0.0f);
     int k = n;
     if (n == MAX_LIGHTS) {
       k = 0;
       for (int j = 1; j < n; j++)
         if (score[j] > score[k]) k = j;
-      if (score[k] <= d - radius) continue;
+      if (score[k] <= rank) continue;
     } else {
       n++;
     }
     float fade = d > 50.0f ? (70.0f - d) / 20.0f : 1.0f; /* no popping */
-    float small = size < 1.0f ? 0.5f : 1.0f; /* signals and tail lights */
-    float level = POWER * fade * small * c[59] / 255.0f / 255.0f;
-    score[k] = d - radius;
+    float power = size < 1.0f ? SIGNAL_POWER : POWER;
+    float level = power * fade * c[59] / 255.0f / 255.0f;
+    score[k] = rank;
     memcpy(lp + k * 4, v, sizeof(v));
     lp[k * 4 + 3] = radius;
     for (int j = 0; j < 3; j++)
