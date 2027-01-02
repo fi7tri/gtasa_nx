@@ -44,6 +44,7 @@ typedef struct {
   // PS2-style rendering (SkyGFX-derived) toggles. Each 1 = on, 0 = off.
   int ps2_corona_rotation; // #1: coronas spin like PS2/PC
   int ps2_color_filter;    // #3: PS2 color-grade filter in CPostEffects::MobileRender
+  int light_debug;           // 1 = log coronas, hide headlight pools
   int bloom;                 // bloom level 0-4 (source/shaders/bloom.c)
   // Gameplay-feel fixes (Vita Category A). 1 = fix applied, 0 = stock. Default 0.
   int sprint_any_surface;    // SurfaceInfos_c::CantSprintOn -> ret0 (sprint on sand/grass)
