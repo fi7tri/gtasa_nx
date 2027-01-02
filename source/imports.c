@@ -206,7 +206,7 @@ static void glDeleteProgram_c(GLuint p) {
 
 // Invalidate the GL state cache at each presentation boundary.
 static unsigned int eglSwapBuffers_cache(void *display, void *surface) {
-  lights_frame();
+  lights_frame((EGLDisplay)display, (EGLSurface)surface);
   if (config.bloom)
     bloom_apply((EGLDisplay)display, (EGLSurface)surface, config.bloom);
   gl_state_cache_reset();
