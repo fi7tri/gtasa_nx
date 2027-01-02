@@ -63,9 +63,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gtasa_nx
-          path: |
-            gtasa_nx.nro
-            gtasa_nx.elf
+          path: gtasa_nx.nro
           if-no-files-found: error
 
   release:
