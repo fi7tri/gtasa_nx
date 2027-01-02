@@ -23,7 +23,7 @@
 #define PULSE_MAX_SCALE 1.08f
 #define STICK_THRESHOLD 16000
 #define STICK_DEADZONE 8000
-#define NUM_OPTION_ROWS 14
+#define NUM_OPTION_ROWS 15
 #define OPT_BLOOM 12
 #define OPT_VISIBLE_ROWS 9
 
@@ -49,6 +49,7 @@ static const char *const option_labels[NUM_OPTION_ROWS] = {
   "30 FPS CAP",
   "BLOOM",
   "LIGHTING",
+  "SUN SHADOWS",
 };
 
 static int *option_value(int row) {
@@ -257,6 +258,10 @@ static void adjust_option(int row, int direction) {
   if (row == OPT_BLOOM) {
     config.bloom = (bloom_level() + (direction < 0 ? 4 : 1)) % 5;
     write_config(CONFIG_NAME);
+  } else if (row == 14) {
+    int v = config.shadows < 0 || config.shadows > 2 ? 0 : config.shadows;
+    config.shadows = (v + (direction < 0 ? 2 : 1)) % 3;
+    write_config(CONFIG_NAME);
   } else if (row == 13) {
     config.light_debug = (lighting_mode() + (direction < 0 ? 2 : 1)) % 3;
     write_config(CONFIG_NAME);
@@ -342,10 +347,12 @@ static void draw_options(SDL_Renderer *ren, int w, int h, int selected) {
               row.y + (row.h - (int)(FONT_CELL_H * small_scale)) / 2,
               small_scale, option_labels[i], 230, 230, 220, 255);
 
-    if (i == 0 || i == OPT_BLOOM || i == 13) {
+    if (i == 0 || i == OPT_BLOOM || i == 13 || i == 14) {
       char delay[16];
       if (i == 0)
         snprintf(delay, sizeof(delay), "%d SEC", config.auto_boot_delay);
+      else if (i == 14)
+        snprintf(delay, sizeof(delay), "%s", config.shadows == 1 ? "ON" : config.shadows == 2 ? "VIEW" : "OFF");
       else if (i == 13)
         snprintf(delay, sizeof(delay), "%s", lighting_names[lighting_mode()]);
       else
