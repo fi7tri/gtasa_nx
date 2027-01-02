@@ -48,6 +48,7 @@
 
 #include "config.h"
 #include "shaders/bloom.h"
+#include "shaders/lights.h"
 #include "so_util.h"
 #include "util.h"
 #include "libc_shim.h"
@@ -205,6 +206,7 @@ static void glDeleteProgram_c(GLuint p) {
 
 // Invalidate the GL state cache at each presentation boundary.
 static unsigned int eglSwapBuffers_cache(void *display, void *surface) {
+  lights_frame();
   if (config.bloom)
     bloom_apply((EGLDisplay)display, (EGLSurface)surface, config.bloom);
   gl_state_cache_reset();
