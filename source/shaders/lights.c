@@ -10,7 +10,8 @@
 #define CORONAS 64
 #define STRIDE 80
 #define MAX_LIGHTS 16
-#define POWER 2.5f /* brightness of the added light */
+#define POWER 1.4f /* brightness of the added light */
+#define LIFT 0.08f /* share added even on very dark surfaces */
 
 extern void static_shadow_stub(void);
 __attribute__((visibility("hidden"))) uintptr_t static_shadow_page, static_shadow_cont;
@@ -59,22 +60,27 @@ static const char *FS =
   "precision highp float;"
   "uniform sampler2D dt; uniform vec2 res; uniform vec3 cam;" /* near far focal */
   "uniform vec4 lp[16]; uniform vec3 lc[16]; uniform int n; uniform int view;"
+  "uniform float gain;"
   "out vec4 o;"
   "void main(){"
   "float d=texelFetch(dt,ivec2(gl_FragCoord.xy),0).r;"
   "float z=2.0*cam.x*cam.y/(cam.y+cam.x-(2.0*d-1.0)*(cam.y-cam.x));"
   "vec3 P=vec3((gl_FragCoord.xy-res*0.5)*z/cam.z,z);"
   "vec3 N=-normalize(cross(dFdx(P),dFdy(P)));"
-  "if(view==1){o=vec4(vec3(fract(z/10.0)),1.0);return;}"
+  "if(view==1){o=vec4(vec3(fract(z/10.0)),1.0);"
+  "for(int i=0;i<n;i++){" /* red dot on every light that was picked */
+  "vec2 q=lp[i].xy*cam.z/lp[i].z+res*0.5;"
+  "if(distance(q,gl_FragCoord.xy)<7.0)o=vec4(1.0,0.0,0.0,1.0);}"
+  "return;}"
   "if(d>=0.99999||z>90.0)discard;"
   "vec3 sum=vec3(0.0);"
   "for(int i=0;i<n;i++){vec3 L=lp[i].xyz-P;float r=length(L);"
-  "float a=clamp(1.0-r/lp[i].w,0.0,1.0);"
+  "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
   "sum+=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);}"
-  "o=vec4(sum,1.0);}";
+  "o=vec4(sum*gain,1.0);}";
 
 static GLuint prog, vao, tex, fbo;
-static GLint ures, ucam, ulp, ulc, un, uview, ok;
+static GLint ures, ucam, ulp, ulc, un, uview, ugain, ok;
 static int W, H;
 
 static GLuint compile(GLenum type, const char *src) {
@@ -97,6 +103,7 @@ static void setup(int w, int h, GLint format) {
     ulc = glGetUniformLocation(prog, "lc");
     un = glGetUniformLocation(prog, "n");
     uview = glGetUniformLocation(prog, "view");
+    ugain = glGetUniformLocation(prog, "gain");
     glGenVertexArrays(1, &vao);
     glGenFramebuffers(1, &fbo);
   } else {
@@ -123,7 +130,8 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
   for (int i = 0; i < CORONAS; i++) {
     const uint8_t *c = coronas + i * STRIDE;
     float p[3], s[3], sw, sh, size;
-    if (!c[60]) /* current brightness: 0 = unused or hidden */
+    /* a registered world light; its glow may be faded out, so ignore that */
+    if (c[63] != 1 || !c[59])
       continue;
     memcpy(p, c, sizeof(p));
     memcpy(&size, c + 32, sizeof(size));
@@ -140,13 +148,13 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
     } else {
       n++;
     }
-    float radius = 4.0f + 3.0f * size;
-    float level = POWER * c[60] / 255.0f / 255.0f;
+    float radius = 8.0f + 6.0f * size;
+    float level = POWER * c[59] / 255.0f / 255.0f;
     dist[k] = s[2];
     lp[k * 4 + 0] = (s[0] - w * 0.5f) * s[2] / focal;
     lp[k * 4 + 1] = (h * 0.5f - s[1]) * s[2] / focal;
     lp[k * 4 + 2] = s[2];
-    lp[k * 4 + 3] = radius > 18.0f ? 18.0f : radius;
+    lp[k * 4 + 3] = radius > 30.0f ? 30.0f : radius;
     for (int j = 0; j < 3; j++)
       lc[k * 3 + j] = c[56 + j] * level;
   }
@@ -239,7 +247,13 @@ void lights_apply(int scene_fb) {
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_DST_COLOR, GL_ONE);
   }
+  glUniform1f(ugain, 1.0f);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+  if (mode == 1) { /* second pass so near-black roads still catch light */
+    glBlendFunc(GL_ONE, GL_ONE);
+    glUniform1f(ugain, LIFT);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+  }
 
   glBindVertexArray(ov);
   glUseProgram(op);
