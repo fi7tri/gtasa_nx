@@ -7,8 +7,10 @@
 #include "../config.h"
 #include "shadows.h"
 
-#define MAP 1024                 /* size of each cascade */
-static const float range[2] = {18.0f, 70.0f}; /* half width in metres */
+#define MAP 1024
+#define CASCADES 1             /* one near cascade until the CPU cost is solved */
+#define REACH 45.0f            /* objects further from the camera cast nothing */
+static const float range[2] = {30.0f, 30.0f}; /* half width in metres */
 #define STRENGTH 0.45f           /* how much light a shadow removes */
 
 static const float *sun_table;   /* CTimeCycle::m_VectorToSun[16] */
@@ -21,6 +23,14 @@ static void *sym(so_module *m, const char *name) {
 void shadows_patch(so_module *game) {
   sun_table = sym(game, "_ZN10CTimeCycle13m_VectorToSunE");
   sun_index = sym(game, "_ZN10CTimeCycle20m_CurrentStoredValueE");
+  if (!config.shadows)
+    return;
+  static const char *const blobs[] = {
+      "_ZN8CShadows23StoreShadowForPedObjectEP7CEntityffffff",
+      "_ZN8CShadows18StoreShadowForPoleEP7CEntityfffffj"};
+  for (int i = 0; i < 2; i++)
+    if (sym(game, blobs[i]))
+      *(uint32_t *)so_find_addr(game, blobs[i]) = 0xD65F03C0; /* RET */
 }
 
 /* column-major, as GLSL stores them */
@@ -92,7 +102,7 @@ static int fit(void) {
   float rl = sqrtf(sun[0] * sun[0] + sun[1] * sun[1]);
   float rx = rl > 0.01f ? -sun[1] / rl : 1.0f, ry = rl > 0.01f ? sun[0] / rl : 0.0f;
   float ux = -sun[2] * ry, uy = sun[2] * rx, uz = sun[0] * ry - sun[1] * rx;
-  for (int c = 0; c < 2; c++) {
+  for (int c = 0; c < 2; c++) { /* second copy only feeds the shader */
     float ctr[3];
     for (int i = 0; i < 3; i++) ctr[i] = a[i] + f[i] / len * range[c] * 0.8f;
     float x = rx * ctr[0] + ry * ctr[1];
@@ -114,7 +124,7 @@ static int fit(void) {
 static void make_map(void) {
   glGenTextures(1, &map);
   glBindTexture(GL_TEXTURE_2D, map);
-  glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, MAP * 2, MAP);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, MAP, MAP);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -133,8 +143,17 @@ void shadows_cast(GLenum mode, GLint first, GLsizei count, GLenum type,
   glGetIntegerv(GL_CURRENT_PROGRAM, &prg);
   glGetBooleanv(GL_DEPTH_WRITEMASK, &write);
   if (!prg || !write || !glIsEnabled(GL_DEPTH_TEST)) return; /* solid only */
-  uv = glGetUniformLocation(prg, "ViewMatrix");
-  up = glGetUniformLocation(prg, "ProjMatrix");
+  /* name lookups are slow, so remember them per program */
+  static struct { GLint prg, view, proj, obj; } known[256];
+  int k = prg & 255;
+  if (known[k].prg != prg) {
+    known[k].prg = prg;
+    known[k].view = glGetUniformLocation(prg, "ViewMatrix");
+    known[k].proj = glGetUniformLocation(prg, "ProjMatrix");
+    known[k].obj = glGetUniformLocation(prg, "ObjMatrix");
+  }
+  uv = known[k].view;
+  up = known[k].proj;
   if (uv < 0 || up < 0) return;
   glGetUniformfv(prg, uv, view);
   glGetUniformfv(prg, up, proj);
@@ -144,6 +163,14 @@ void shadows_cast(GLenum mode, GLint first, GLsizei count, GLenum type,
   have_camera = 1;
   if (!fitted) fitted = fit() ? 1 : -1;
   if (fitted < 0) return;
+  if (known[k].obj >= 0) { /* far away: not worth a second draw */
+    float obj[16], inv[16];
+    glGetUniformfv(prg, known[k].obj, obj);
+    if (invert(inv, view)) {
+      float dx = obj[12] - inv[12], dy = obj[13] - inv[13];
+      if (dx * dx + dy * dy > REACH * REACH) return;
+    }
+  }
 
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
   glGetIntegerv(GL_VIEWPORT, vp);
@@ -174,8 +201,8 @@ void shadows_cast(GLenum mode, GLint first, GLsizei count, GLenum type,
   }
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(2.0f, 4.0f);
-  for (int c = 0; c < 2; c++) {
-    glViewport(c * MAP, 0, MAP, MAP);
+  for (int c = 0; c < CASCADES; c++) {
+    glViewport(0, 0, MAP, MAP);
     glUniformMatrix4fv(uv, 1, GL_FALSE, light_view[c]);
     glUniformMatrix4fv(up, 1, GL_FALSE, light_proj[c]);
     if (indexed)
@@ -206,7 +233,7 @@ static const char *FS =
   "out vec4 o;"
   "float look(mat4 m,vec3 w,float half_){"
   "vec3 p=(m*vec4(w,1.0)).xyz*0.5+0.5;"
-  "p.x=p.x*0.5+half_; float s=0.0; vec2 t=vec2(1.0/2048.0,1.0/1024.0);"
+  "float s=0.0; vec2 t=vec2(1.0/1024.0);"
   "for(int x=0;x<2;x++)for(int y=0;y<2;y++)"
   "s+=texture(sm,vec3(p.xy+(vec2(x,y)-0.5)*t,p.z-0.0003));"
   "return s*0.25;}"
@@ -220,9 +247,9 @@ static const char *FS =
   "float facing=smoothstep(0.0,0.25,dot(N,sun));"
   "float lit=1.0;"
   "vec3 a=(l0*vec4(w,1.0)).xyz, b=(l1*vec4(w,1.0)).xyz;"
-  "if(max(abs(a.x),abs(a.y))<0.95)lit=look(l0,w+N*0.06,0.0);"
-  "else if(max(abs(b.x),abs(b.y))<1.0){"
-  "lit=mix(look(l1,w+N*0.25,0.5),1.0,smoothstep(0.85,1.0,max(abs(b.x),abs(b.y))));}"
+  "float edge=max(abs(a.x),abs(a.y));"
+  "if(edge<1.0&&w.z>-0.2)" /* nothing below sea level: no shadows on the seabed */
+  "lit=mix(look(l0,w+N*0.1,0.0),1.0,smoothstep(0.8,1.0,edge));"
   "float dark=(1.0-lit)*facing*k;"
   "o=vec4(vec3(1.0-dark),1.0);"
   "if(view==1)o=vec4(vec3(lit),1.0);}";
