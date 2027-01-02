@@ -18,6 +18,7 @@ extern void static_shadow_stub(void);
 __attribute__((visibility("hidden"))) uintptr_t static_shadow_page, static_shadow_cont;
 
 static const uint8_t *coronas;
+static const uint8_t *hours, *minutes; /* the game clock */
 static const float *near_z, *far_z, *fov;
 static bool (*to_screen)(const float *, float *, float *, float *, bool, bool);
 
@@ -266,8 +267,6 @@ static struct light {
   float pos[3], radius, now[3], goal[3];
   int used, missing;
 } tracked[TRACKED];
-
-static const uint8_t *hours, *minutes; /* the game clock */
 
 /* 0 by day, 1 at night: lamps come on 19:30-20:00, go off 06:00-06:30 */
 static float night(void) {
