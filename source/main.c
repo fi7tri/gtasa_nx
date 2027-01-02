@@ -21,6 +21,7 @@
 
 #include "config.h"
 #include "shaders/lights.h"
+#include "shaders/shadows.h"
 #include "util.h"
 #include "error.h"
 #include "so_util.h"
@@ -521,6 +522,7 @@ int main(void) {
 
   patch_game();
   lights_patch(&game_mod);
+  shadows_patch(&game_mod);
 
   resolve_entry_points();
   int (* JNI_OnLoad)(void *vm, void *reserved) = (void *)so_find_addr_rx(&game_mod, "JNI_OnLoad");
