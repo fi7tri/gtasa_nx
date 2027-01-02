@@ -25,6 +25,31 @@ static void *sym(so_module *m, const char *name) {
   return so_try_find_addr_rx(m, name) ? (void *)so_find_addr_rx(m, name) : 0;
 }
 
+/* headlights: the game calls this to draw each car's road pool, and passes the
+ * car's forward direction. We keep that and draw no pool. */
+#define HEADLIGHTS 12
+#define HEAD_BACK 7.0f  /* metres from pool centre back to the car's lamps */
+#define HEAD_RANGE 30.0f
+#define HEAD_POWER 1.3f
+static struct { float pos[3], dir[3]; } heads[HEADLIGHTS];
+static int head_count;
+
+static void headlight(void *vehicle, int id, void *texture, const float *pos,
+                      float front_x, float front_y, float side_x, float side_y,
+                      int r, int g, int b, float max_angle) {
+  float len = sqrtf(front_x * front_x + front_y * front_y);
+  if (head_count >= HEADLIGHTS || len < 0.01f)
+    return;
+  float x = front_x / len, y = front_y / len;
+  heads[head_count].pos[0] = pos[0] - x * HEAD_BACK;
+  heads[head_count].pos[1] = pos[1] - y * HEAD_BACK;
+  heads[head_count].pos[2] = pos[2] + 0.2f;
+  heads[head_count].dir[0] = x * 0.98f;
+  heads[head_count].dir[1] = y * 0.98f;
+  heads[head_count].dir[2] = -0.2f;
+  head_count++;
+}
+
 void lights_patch(so_module *game) {
   static const char *car =
       "_ZN8CShadows19StoreCarLightShadowEP8CVehicleiP9RwTextureP7CVectorffffhhhf";
@@ -37,10 +62,10 @@ void lights_patch(so_module *game) {
   far_z = sym(game, "_ZN5CDraw12ms_fFarClipZE");
   fov = sym(game, "_ZN5CDraw7ms_fFOVE");
   to_screen = sym(game, "_ZN7CSprite15CalcScreenCoorsERK5RwV3dPS0_PfS4_bb");
+  if (sym(game, car))
+    hook_arm64((uintptr_t)so_find_addr(game, car), (uintptr_t)headlight);
   if (config.light_debug != 1)
     return;
-  if (sym(game, car))
-    *(uint32_t *)so_find_addr(game, car) = 0xD65F03C0; /* RET */
   if (sym(game, stat)) {
     uintptr_t rx = so_find_addr_rx(game, stat);
     uint32_t *code = (uint32_t *)so_find_addr(game, stat);
@@ -60,7 +85,7 @@ static const char *FS =
   "#version 300 es\n"
   "precision highp float;"
   "uniform sampler2D dt; uniform vec2 res; uniform vec3 cam;" /* near far focal */
-  "uniform vec4 lp[32]; uniform vec3 lc[32]; uniform int n; uniform int view;"
+  "uniform vec4 lp[32]; uniform vec3 lc[32]; uniform vec4 ld[32]; uniform int n; uniform int view;"
   "uniform float gain;"
   "out vec4 o;"
   "void main(){"
@@ -78,11 +103,13 @@ static const char *FS =
   "for(int i=0;i<n;i++){vec3 L=lp[i].xyz-P;float r=length(L);"
   "if(r>=lp[i].w)continue;"
   "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
+  "float c=dot(-L/max(r,0.001),ld[i].xyz);" /* cone: aim, edge */
+  "a*=smoothstep(ld[i].w,mix(ld[i].w,1.0,0.5),c);"
   "sum+=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);}"
   "o=vec4(sum*gain,1.0);}";
 
 static GLuint prog, vao, tex, fbo;
-static GLint ures, ucam, ulp, ulc, un, uview, ugain, ok;
+static GLint ures, ucam, ulp, ulc, uld, un, uview, ugain, ok;
 static int W, H;
 
 static GLuint compile(GLenum type, const char *src) {
@@ -103,6 +130,7 @@ static void setup(int w, int h, GLint format) {
     ucam = glGetUniformLocation(prog, "cam");
     ulp = glGetUniformLocation(prog, "lp");
     ulc = glGetUniformLocation(prog, "lc");
+    uld = glGetUniformLocation(prog, "ld");
     un = glGetUniformLocation(prog, "n");
     uview = glGetUniformLocation(prog, "view");
     ugain = glGetUniformLocation(prog, "gain");
@@ -237,50 +265,81 @@ static void track(void) {
   }
 }
 
-/* pick the lights that matter most and move them into view space */
-static int collect(int w, int h, float focal, float *lp, float *lc) {
+struct picked {
+  float lp[MAX_LIGHTS * 4], lc[MAX_LIGHTS * 3], ld[MAX_LIGHTS * 4];
   float score[MAX_LIGHTS];
-  int n = 0;
+  int n;
+};
+
+/* add one cone light (world space) if it is among the ones that matter most */
+static void pick(struct picked *o, const float *pos, const float *dir,
+                 float radius, float cone, const float *color) {
+  float v[3], a[3], len = 0;
+  for (int r = 0; r < 3; r++) {
+    v[r] = cam_v[r];
+    a[r] = 0;
+    for (int j = 0; j < 3; j++) {
+      v[r] += cam_m[r][j] * (pos[j] - cam_p[j]);
+      a[r] += cam_m[r][j] * dir[j];
+    }
+    len += a[r] * a[r];
+  }
+  float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (len < 0.0001f || d > 70.0f || v[2] < -radius)
+    return; /* too far, or cannot reach anything on screen */
+  /* lights behind the camera give up their slot first */
+  float rank = d - radius + (v[2] < 0.0f ? 15.0f : 0.0f);
+  int k = o->n;
+  if (o->n == MAX_LIGHTS) {
+    k = 0;
+    for (int j = 1; j < o->n; j++)
+      if (o->score[j] > o->score[k]) k = j;
+    if (o->score[k] <= rank) return;
+  } else {
+    o->n++;
+  }
+  float fade = d > 50.0f ? (70.0f - d) / 20.0f : 1.0f; /* no popping */
+  o->score[k] = rank;
+  memcpy(o->lp + k * 4, v, sizeof(v));
+  o->lp[k * 4 + 3] = radius;
+  for (int j = 0; j < 3; j++) {
+    o->lc[k * 3 + j] = color[j] * fade;
+    o->ld[k * 4 + j] = a[j] / sqrtf(len);
+  }
+  o->ld[k * 4 + 3] = cone; /* cosine of the cone's half angle */
+}
+
+static void collect(int w, int h, float focal, struct picked *o) {
+  static const float down[3] = {0.0f, 0.0f, -1.0f};
+  static const float warm[3] = {HEAD_POWER, HEAD_POWER * 0.95f, HEAD_POWER * 0.8f};
+  int cars = head_count;
+  head_count = 0;
+  o->n = 0;
   track();
   if (!find_camera(w, h, focal))
-    return 0;
+    return;
+  for (int i = 0; i < cars; i++) /* about 35 degrees each side, forward */
+    pick(o, heads[i].pos, heads[i].dir, HEAD_RANGE, 0.82f, warm);
   for (int i = 0; i < TRACKED; i++) {
     const struct light *l = &tracked[i];
-    float v[3];
+    int own_lamp = 0;
     if (!l->used)
       continue;
-    for (int r = 0; r < 3; r++)
-      v[r] = cam_v[r] + cam_m[r][0] * (l->pos[0] - cam_p[0]) +
-             cam_m[r][1] * (l->pos[1] - cam_p[1]) +
-             cam_m[r][2] * (l->pos[2] - cam_p[2]);
-    float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if (d > 70.0f || v[2] < -l->radius)
-      continue; /* too far, or cannot reach anything on screen */
-    /* lights behind the camera give up their slot first */
-    float rank = d - l->radius + (v[2] < 0.0f ? 15.0f : 0.0f);
-    int k = n;
-    if (n == MAX_LIGHTS) {
-      k = 0;
-      for (int j = 1; j < n; j++)
-        if (score[j] > score[k]) k = j;
-      if (score[k] <= rank) continue;
-    } else {
-      n++;
+    /* the cone above replaces the small coronas on a car's own headlamps */
+    for (int j = 0; j < cars && l->radius < 14.0f; j++) {
+      float dx = l->pos[0] - heads[j].pos[0], dy = l->pos[1] - heads[j].pos[1];
+      if (dx * dx + dy * dy < 4.0f && l->now[1] > l->now[0] * 0.6f)
+        own_lamp = 1;
     }
-    float fade = d > 50.0f ? (70.0f - d) / 20.0f : 1.0f; /* no popping */
-    score[k] = rank;
-    memcpy(lp + k * 4, v, sizeof(v));
-    lp[k * 4 + 3] = l->radius;
-    for (int j = 0; j < 3; j++)
-      lc[k * 3 + j] = l->now[j] * fade;
+    if (!own_lamp) /* about 70 degrees each side, downward */
+      pick(o, l->pos, down, l->radius, 0.35f, l->now);
   }
-  return n;
 }
 
 void lights_apply(int scene_fb) {
   static const GLenum caps[] = {GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST,
                                 GL_CULL_FACE, GL_STENCIL_TEST};
-  float lp[MAX_LIGHTS * 4], lc[MAX_LIGHTS * 3];
+  static struct picked o;
   GLboolean on[5], mask[4];
   GLint op, ov, oa, ot, os, rf, df, vp[4], bf[4], eq[2];
   GLint w = 0, h = 0, rb = 0, orb = 0, format = 0;
@@ -298,7 +357,8 @@ void lights_apply(int scene_fb) {
   glBindRenderbuffer(GL_RENDERBUFFER, orb);
   if (w < 4 || h < 4) return;
   float focal = w * 0.5f / tanf(*fov * 3.14159265f / 360.0f);
-  int n = collect(w, h, focal, lp, lc);
+  collect(w, h, focal, &o);
+  int n = o.n;
   if (mode == 1 && !n) return;
 
   glGetIntegerv(GL_CURRENT_PROGRAM, &op);
@@ -355,8 +415,9 @@ void lights_apply(int scene_fb) {
   glUniform1i(un, n);
   glUniform1i(uview, mode == 2);
   if (n) {
-    glUniform4fv(ulp, n, lp);
-    glUniform3fv(ulc, n, lc);
+    glUniform4fv(ulp, n, o.lp);
+    glUniform3fv(ulc, n, o.lc);
+    glUniform4fv(uld, n, o.ld);
   }
   if (mode == 1) { /* result = scene + scene * light */
     glEnable(GL_BLEND);
