@@ -23,6 +23,7 @@
   CONFIG_VAR_INT(ps2_color_filter); \
   CONFIG_VAR_INT(bloom); \
   CONFIG_VAR_INT(light_debug); \
+  CONFIG_VAR_INT(shadows); \
   CONFIG_VAR_INT(sprint_any_surface); \
   CONFIG_VAR_INT(remove_air_resistance); \
   CONFIG_VAR_INT(show_wanted_stars); \
@@ -59,6 +60,7 @@ int read_config(const char *file) {
   config.ps2_corona_rotation = 1; // PS2 corona rotation on by default
   config.ps2_color_filter = 1;    // PS2 color filter on by default
   config.light_debug = 0;         // lighting experiment, stage 1
+  config.shadows = 0;             // sun shadows, experimental
   config.bloom = 2;               // 0 off, 1 low, 2 medium, 3 high, 4 test
   config.sprint_any_surface = 0;    // off by default (stock)
   config.remove_air_resistance = 0; // off by default (stock)
