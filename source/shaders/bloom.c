@@ -93,7 +93,7 @@ static void marker(int h) {
   glClearColor(cc[0], cc[1], cc[2], cc[3]);
 }
 
-void bloom_apply(EGLDisplay dpy, EGLSurface surf, int level) {
+void bloom_apply(unsigned target, int level) {
   static const GLfloat tri[] = {-1, -1, 3, -1, -1, 3};
   static const GLenum caps[] = {GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST,
                                 GL_CULL_FACE, GL_STENCIL_TEST};
@@ -106,8 +106,10 @@ void bloom_apply(EGLDisplay dpy, EGLSurface surf, int level) {
   EGLint w = 0, h = 0;
   void *ap;
 
-  eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-  eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+  GLint area[4];
+  glGetIntegerv(GL_VIEWPORT, area);
+  w = area[2];
+  h = area[3];
   if (w < 4 || h < 4 || level < 1) return;
   if (level > 4) level = 4;
 
@@ -152,7 +154,7 @@ void bloom_apply(EGLDisplay dpy, EGLSurface surf, int level) {
 
   if (w != W || h != H) setup(w, h);
 
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, target);
   glBindTexture(GL_TEXTURE_2D, tex[2]);
   glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 
@@ -171,7 +173,7 @@ void bloom_apply(EGLDisplay dpy, EGLSurface surf, int level) {
   pass(fbo[0], tex[1], 1, 0, 2.0f / qh, qw, qh);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE);
-  pass(0, tex[0], 2, 0, 0, w, h);
+  pass(target, tex[0], 2, 0, 0, w, h);
 
   if (level == 4) marker(h);
 
