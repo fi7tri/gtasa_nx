@@ -23,7 +23,7 @@
 #define PULSE_MAX_SCALE 1.08f
 #define STICK_THRESHOLD 16000
 #define STICK_DEADZONE 8000
-#define NUM_OPTION_ROWS 13
+#define NUM_OPTION_ROWS 14
 #define OPT_BLOOM 12
 #define OPT_VISIBLE_ROWS 9
 
@@ -48,6 +48,7 @@ static const char *const option_labels[NUM_OPTION_ROWS] = {
   "FUZZY SEEK",
   "30 FPS CAP",
   "BLOOM",
+  "LIGHT DEBUG",
 };
 
 static int *option_value(int row) {
@@ -63,6 +64,7 @@ static int *option_value(int row) {
   case 9: return &config.mobile_widgets;
   case 10: return &config.fuzzy_seek;
   case 11: return &config.fps_cap_30;
+  case 13: return &config.light_debug;
   default: return NULL;
   }
 }
