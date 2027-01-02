@@ -1,88 +1,49 @@
-/* trace.c -- record how a few frames are drawn, to find where the 3D scene ends */
+/* trace.c -- watch the game's GL calls to find where the 3D scene is finished */
 #include <GLES3/gl3.h>
-#include <stdio.h>
-#include "../config.h"
+#include "lights.h"
 #include "trace.h"
 
-static FILE *out;
-static unsigned frame, captures, draws, verts;
-static int last = -1; /* depth test/write + blend state of the previous draw */
-
-static void flush(void) {
-  if (draws)
-    fprintf(out, "  %u draws, %u verts, depthtest=%d depthwrite=%d blend=%d\n",
-            draws, verts, last & 1, (last >> 1) & 1, (last >> 2) & 1);
-  draws = verts = 0;
-}
-
-static void draw(GLsizei count) {
-  GLboolean write;
-  if (!out)
-    return;
-  glGetBooleanv(GL_DEPTH_WRITEMASK, &write);
-  int s = glIsEnabled(GL_DEPTH_TEST) | (write << 1) | (glIsEnabled(GL_BLEND) << 2);
-  if (s != last) {
-    flush();
-    last = s;
-  }
-  draws++;
-  verts += count;
-}
-
-static void target(const char *what) {
-  GLint fb = 0, type = 0, depth = 0, vp[4];
-  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
-  glGetIntegerv(GL_VIEWPORT, vp);
-  GLenum att = fb ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
-  glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, att,
-      GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
-  if (type != GL_NONE)
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, att,
-        GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depth);
-  fprintf(out, "%s fb=%d depthtype=0x%x bits=%d viewport=%dx%d\n",
-          what, fb, type, depth, vp[2], vp[3]);
-}
-
-void trace_BindFramebuffer(GLenum t, GLuint fb) {
-  if (out) flush();
-  glBindFramebuffer(t, fb);
-  if (out) target("bind");
-}
+static GLint scene_fb; /* offscreen buffer with 24-bit depth last cleared */
+static unsigned draws;
+static int done;
 
 void trace_Clear(GLbitfield mask) {
-  if (out) {
-    flush();
-    fprintf(out, "clear%s%s%s\n", mask & GL_COLOR_BUFFER_BIT ? " color" : "",
-            mask & GL_DEPTH_BUFFER_BIT ? " depth" : "",
-            mask & GL_STENCIL_BUFFER_BIT ? " stencil" : "");
-    target("  on");
-  }
   glClear(mask);
+  if (!(mask & GL_DEPTH_BUFFER_BIT))
+    return;
+  GLint fb = 0, bits = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+  if (!fb)
+    return;
+  glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+      GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &bits);
+  if (bits == 24) { /* reflections use 16-bit buffers */
+    scene_fb = fb;
+    draws = 0;
+  }
+}
+
+void trace_BindFramebuffer(GLenum target, GLuint next) {
+  GLint cur = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &cur);
+  /* leaving the scene buffer after many draws: the world is complete */
+  if (!done && cur && cur == scene_fb && (GLuint)cur != next && draws > 30) {
+    done = 1;
+    lights_apply(cur);
+  }
+  glBindFramebuffer(target, next);
 }
 
 void trace_DrawArrays(GLenum mode, GLint first, GLsizei count) {
-  draw(count);
+  draws++;
   glDrawArrays(mode, first, count);
 }
 
 void trace_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *idx) {
-  draw(count);
+  draws++;
   glDrawElements(mode, count, type, idx);
 }
 
 void trace_frame(void) {
-  if (out) { /* the traced frame just ended */
-    flush();
-    fclose(out);
-    out = 0;
-  }
-  if (config.light_debug != 2 || ++frame % 600 || captures >= 5)
-    return;
-  out = fopen("gltrace.log", captures++ ? "a" : "w");
-  if (out) {
-    fprintf(out, "=== frame %u\n", frame);
-    last = -1;
-    draws = verts = 0;
-    target("start");
-  }
+  done = 0;
 }
