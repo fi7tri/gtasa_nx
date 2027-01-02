@@ -27,12 +27,14 @@ static void *sym(so_module *m, const char *name) {
 
 /* headlights: the game calls this to draw each car's road pool, and passes the
  * car's forward direction. We keep that and draw no pool. */
-#define HEADLIGHTS 12
+#define HEADLIGHTS 20
+#define LAMP_APART 0.65f /* cars: each lamp this far from the centre line */
 #define HEAD_BACK 6.0f  /* fallback: metres from pool centre back to the lamps */
 #define HEAD_NOSE 1.5f  /* metres ahead of the vehicle's centre (cars and bikes) */
 #define HEAD_RANGE 30.0f
 #define HEAD_POWER 1.3f
-static struct { float pos[3], dir[3]; } heads[HEADLIGHTS];
+static struct { float pos[3], dir[3], cone, power; } heads[HEADLIGHTS];
+static uintptr_t bike_type, bmx_type; /* C++ type tags of two-wheelers */
 static int head_count;
 
 static void headlight(void *vehicle, int id, void *texture, const float *pos,
@@ -68,6 +70,21 @@ static void headlight(void *vehicle, int id, void *texture, const float *pos,
     d[1] = y;
     d[2] = -0.12f;
   }
+  uintptr_t type = vehicle ? *(const uintptr_t *)vehicle : 0;
+  heads[head_count].cone = 0.88f; /* about 28 degrees each side */
+  heads[head_count].power = 1.0f;
+  if (at && type != bike_type && type != bmx_type &&
+      head_count + 1 < HEADLIGHTS) {
+    const float *right = (const float *)m;
+    heads[head_count].cone = 0.80f; /* wider: about 37 degrees */
+    heads[head_count].power = 0.6f; /* two overlap in the middle */
+    heads[head_count + 1] = heads[head_count];
+    for (int j = 0; j < 3; j++) {
+      heads[head_count + 1].pos[j] = o[j] + right[j] * LAMP_APART;
+      o[j] -= right[j] * LAMP_APART;
+    }
+    head_count++;
+  }
   head_count++;
 }
 
@@ -83,6 +100,10 @@ void lights_patch(so_module *game) {
   far_z = sym(game, "_ZN5CDraw12ms_fFarClipZE");
   fov = sym(game, "_ZN5CDraw7ms_fFOVE");
   to_screen = sym(game, "_ZN7CSprite15CalcScreenCoorsERK5RwV3dPS0_PfS4_bb");
+  if (sym(game, "_ZTV5CBike")) /* objects point 16 bytes into the table */
+    bike_type = so_find_addr_rx(game, "_ZTV5CBike") + 16;
+  if (sym(game, "_ZTV4CBmx"))
+    bmx_type = so_find_addr_rx(game, "_ZTV4CBmx") + 16;
   if (sym(game, car))
     hook_arm64((uintptr_t)so_find_addr(game, car), (uintptr_t)headlight);
   if (config.light_debug != 1)
@@ -332,15 +353,17 @@ static void pick(struct picked *o, const float *pos, const float *dir,
 
 static void collect(int w, int h, float focal, struct picked *o) {
   static const float down[3] = {0.0f, 0.0f, -1.0f};
-  static const float warm[3] = {HEAD_POWER, HEAD_POWER * 0.95f, HEAD_POWER * 0.8f};
   int cars = head_count;
   head_count = 0;
   o->n = 0;
   track();
   if (!find_camera(w, h, focal))
     return;
-  for (int i = 0; i < cars; i++) /* about 28 degrees each side, forward */
-    pick(o, heads[i].pos, heads[i].dir, HEAD_RANGE, 0.88f, warm);
+  for (int i = 0; i < cars; i++) { /* forward beams */
+    float p = HEAD_POWER * heads[i].power;
+    float warm[3] = {p, p * 0.95f, p * 0.8f};
+    pick(o, heads[i].pos, heads[i].dir, HEAD_RANGE, heads[i].cone, warm);
+  }
   for (int i = 0; i < TRACKED; i++) {
     const struct light *l = &tracked[i];
     int own_lamp = 0;
