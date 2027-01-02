@@ -1,5 +1,4 @@
 /* lights.c -- stage 2: depth-based point lights placed at the game's coronas */
-#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <math.h>
 #include <stdbool.h>
@@ -85,8 +84,7 @@ static GLuint compile(GLenum type, const char *src) {
   return s;
 }
 
-static void setup(int w, int h) {
-  GLint depth = 0, stencil = 0;
+static void setup(int w, int h, GLint format) {
   if (!prog) {
     prog = glCreateProgram();
     glAttachShader(prog, compile(GL_VERTEX_SHADER, VS));
@@ -105,22 +103,16 @@ static void setup(int w, int h) {
     glDeleteTextures(1, &tex);
   }
   W = w; H = h;
-  /* the copy only works if our depth format matches the screen's */
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH,
-      GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depth);
-  glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL,
-      GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &stencil);
+  /* the depth copy only works with the exact same format as the scene's */
   glGenTextures(1, &tex);
   glBindTexture(GL_TEXTURE_2D, tex);
-  glTexStorage2D(GL_TEXTURE_2D, 1,
-      stencil ? GL_DEPTH24_STENCIL8 : depth == 16 ? GL_DEPTH_COMPONENT16
-                                                  : GL_DEPTH_COMPONENT24, w, h);
+  glTexStorage2D(GL_TEXTURE_2D, 1, format, w, h);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER,
-      stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+      format == GL_DEPTH24_STENCIL8 ? GL_DEPTH_STENCIL_ATTACHMENT
+                                    : GL_DEPTH_ATTACHMENT,
       GL_TEXTURE_2D, tex, 0);
 }
 
@@ -161,19 +153,25 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
   return n;
 }
 
-void lights_frame(EGLDisplay dpy, EGLSurface surf) {
+void lights_apply(int scene_fb) {
   static const GLenum caps[] = {GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST,
                                 GL_CULL_FACE, GL_STENCIL_TEST};
   float lp[MAX_LIGHTS * 4], lc[MAX_LIGHTS * 3];
   GLboolean on[5], mask[4];
   GLint op, ov, oa, ot, os, rf, df, vp[4], bf[4], eq[2];
-  EGLint w = 0, h = 0;
+  GLint w = 0, h = 0, rb = 0, orb = 0, format = 0;
   int mode = config.light_debug;
 
-  if (mode != 1 || !coronas || !near_z || !far_z || !fov || !to_screen)
+  if (mode < 1 || mode > 2 || !coronas || !near_z || !far_z || !fov || !to_screen)
     return;
-  eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
-  eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
+  glGetIntegerv(GL_RENDERBUFFER_BINDING, &orb);
+  glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+      GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &rb);
+  glBindRenderbuffer(GL_RENDERBUFFER, rb);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+  glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, &format);
+  glBindRenderbuffer(GL_RENDERBUFFER, orb);
   if (w < 4 || h < 4) return;
   float focal = w * 0.5f / tanf(*fov * 3.14159265f / 360.0f);
   int n = collect(w, h, focal, lp, lc);
@@ -202,12 +200,28 @@ void lights_frame(EGLDisplay dpy, EGLSurface surf) {
   glColorMask(1, 1, 1, 1);
   glBindSampler(0, 0);
 
-  if (w != W || h != H) setup(w, h);
+  if (w != W || h != H) setup(w, h, format);
 
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  while (glGetError() != GL_NO_ERROR) {}
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
   glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  GLenum err = glGetError();
+  glBindFramebuffer(GL_FRAMEBUFFER, scene_fb);
+  if (err != GL_NO_ERROR) { /* magenta square: the depth copy failed */
+    GLfloat clear[4];
+    GLint box[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(8, h - 40, 32, 32);
+    glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glScissor(box[0], box[1], box[2], box[3]);
+    glDisable(GL_SCISSOR_TEST);
+    n = 0;
+  }
   glViewport(0, 0, w, h);
   glBindTexture(GL_TEXTURE_2D, tex);
   glUseProgram(prog);
