@@ -144,7 +144,7 @@ static const char *FS =
   "#version 300 es\n"
   "precision highp float;"
   "uniform sampler2D dt; uniform vec2 res; uniform vec3 cam;" /* near far focal */
-  "uniform vec4 lp[32]; uniform vec3 lc[32]; uniform vec4 ld[32]; uniform int n; uniform int view;"
+  "uniform vec4 lp[32]; uniform vec3 lc[32]; uniform vec4 ld[32]; uniform vec3 up; uniform int n; uniform int view;"
   "uniform float gain;"
   "out vec4 o;"
   "void main(){"
@@ -164,6 +164,7 @@ static const char *FS =
   "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
   "float c=dot(-L/max(r,0.001),ld[i].xyz);" /* cone: aim, edge */
   "a*=smoothstep(ld[i].w,lp[i].w>28.0?1.0:mix(ld[i].w,1.0,0.5),c);" /* >28: headlight */
+  "if(lp[i].w>28.0)a*=1.0-smoothstep(0.1,0.9,dot(-L,up));" /* cut the top */
   "vec3 add=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);"
   /* screen blend: one light is unchanged, overlaps level off, and the
    * result does not depend on the order of the lights */
@@ -487,6 +488,11 @@ void lights_apply(int scene_fb) {
   glUniform2f(ures, w, h);
   glUniform3f(ucam, *near_z, *far_z, focal);
   glUniform1i(un, n);
+  float ul = sqrtf(cam_m[0][2] * cam_m[0][2] + cam_m[1][2] * cam_m[1][2] +
+                   cam_m[2][2] * cam_m[2][2]);
+  if (ul > 0.01f) /* world "up" as the camera sees it */
+    glUniform3f(glGetUniformLocation(prog, "up"), cam_m[0][2] / ul,
+                cam_m[1][2] / ul, cam_m[2][2] / ul);
   glUniform1i(uview, mode == 2);
   if (n) {
     glUniform4fv(ulp, n, o.lp);
