@@ -50,6 +50,7 @@
 #include "shaders/bloom.h"
 #include "shaders/lights.h"
 #include "shaders/trace.h"
+#include "shaders/surface.h"
 #include "so_util.h"
 #include "util.h"
 #include "libc_shim.h"
@@ -857,7 +858,7 @@ DynLibFunction dynlib_functions[] = {
   { "glReadPixels", (uintptr_t)&glReadPixels },
   { "glRenderbufferStorage", (uintptr_t)&glRenderbufferStorage },
   { "glScissor", (uintptr_t)&glScissor },
-  { "glShaderSource", (uintptr_t)&glShaderSource },
+  { "glShaderSource", (uintptr_t)&surface_ShaderSource },
   { "glTexImage2D", (uintptr_t)&glTexImage2D_w },
   { "glTexParameterf", (uintptr_t)&glTexParameterf },
   { "glTexParameteri", (uintptr_t)&glTexParameteri },
