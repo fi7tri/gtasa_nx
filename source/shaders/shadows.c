@@ -13,6 +13,10 @@
 static const float range[2] = {22.0f, 22.0f}; /* half width in metres */
 #define STRENGTH 0.45f           /* how much light a shadow removes */
 
+extern void vehicle_shadow_stub(void);
+__attribute__((visibility("hidden"))) uintptr_t shadow_bike_type, shadow_bmx_type,
+    vehicle_shadow_cont;
+
 static const float *sun_table;   /* CTimeCycle::m_VectorToSun[16] */
 static const int *sun_index;
 
@@ -27,10 +31,22 @@ void shadows_patch(so_module *game) {
     return;
   static const char *const blobs[] = {
       "_ZN8CShadows23StoreShadowForPedObjectEP7CEntityffffff",
-      "_ZN8CShadows18StoreShadowForPoleEP7CEntityfffffj"};
-  for (int i = 0; i < 2; i++)
+      "_ZN8CShadows18StoreShadowForPoleEP7CEntityfffffj",
+      "_ZN8CShadows19StoreRealTimeShadowEP9CPhysicalffffff"}; /* CJ's */
+  for (int i = 0; i < 3; i++)
     if (sym(game, blobs[i]))
       *(uint32_t *)so_find_addr(game, blobs[i]) = 0xD65F03C0; /* RET */
+  static const char *vehicle =
+      "_ZN8CShadows21StoreShadowForVehicleEP8CVehicle12VEH_SHD_TYPE";
+  if (sym(game, vehicle) && sym(game, "_ZTV5CBike") && sym(game, "_ZTV4CBmx")) {
+    uint32_t *code = (uint32_t *)so_find_addr(game, vehicle);
+    if (code[0] == 0xd10343ff && code[3] == 0xa90967fa) { /* this libGame.so */
+      shadow_bike_type = so_find_addr_rx(game, "_ZTV5CBike") + 16;
+      shadow_bmx_type = so_find_addr_rx(game, "_ZTV4CBmx") + 16;
+      vehicle_shadow_cont = so_find_addr_rx(game, vehicle) + 16;
+      hook_arm64((uintptr_t)code, (uintptr_t)vehicle_shadow_stub);
+    }
+  }
 }
 
 /* column-major, as GLSL stores them */
