@@ -10,7 +10,7 @@
 #define CORONAS 64
 #define STRIDE 80
 #define MAX_LIGHTS 16
-#define POWER 1.4f /* brightness of the added light */
+#define POWER 1.1f /* brightness of the added light */
 #define LIFT 0.08f /* share added even on very dark surfaces */
 
 extern void static_shadow_stub(void);
@@ -70,7 +70,7 @@ static const char *FS =
   "if(view==1){o=vec4(vec3(fract(z/10.0)),1.0);"
   "for(int i=0;i<n;i++){" /* red dot on every light that was picked */
   "vec2 q=lp[i].xy*cam.z/lp[i].z+res*0.5;"
-  "if(distance(q,gl_FragCoord.xy)<7.0)o=vec4(1.0,0.0,0.0,1.0);}"
+  "if(lp[i].z>0.5&&distance(q,gl_FragCoord.xy)<7.0)o=vec4(1.0,0.0,0.0,1.0);}"
   "return;}"
   "if(d>=0.99999||z>90.0)discard;"
   "vec3 sum=vec3(0.0);"
@@ -123,38 +123,99 @@ static void setup(int w, int h, GLint format) {
       GL_TEXTURE_2D, tex, 0);
 }
 
-/* pick the nearest lit coronas and move them into view space */
+/* the game's projection, turned back into view space; fails behind camera */
+static bool probe(const float *p, int w, int h, float focal, float *v) {
+  float s[3], sw, sh;
+  if (!to_screen(p, s, &sw, &sh, false, false))
+    return false;
+  v[0] = (s[0] - w * 0.5f) * s[2] / focal;
+  v[1] = (h * 0.5f - s[1]) * s[2] / focal;
+  v[2] = s[2];
+  return true;
+}
+
+/* world->view is linear, so 4 probes near a visible point give the whole
+ * transform, which then also works for lights behind the camera */
+static float cam_m[3][3], cam_p[3], cam_v[3];
+static float anchor[3]; /* world point 10 m ahead in the last good frame */
+
+static bool camera_from(const float *p, int w, int h, float focal) {
+  float q[3], v[3], v0[3];
+  if (!probe(p, w, h, focal, v0) || v0[2] < 3.0f)
+    return false;
+  for (int axis = 0; axis < 3; axis++) {
+    memcpy(q, p, sizeof(q));
+    q[axis] += 1.0f;
+    if (!probe(q, w, h, focal, v))
+      return false;
+    for (int r = 0; r < 3; r++)
+      cam_m[r][axis] = v[r] - v0[r];
+  }
+  memcpy(cam_p, p, sizeof(cam_p));
+  memcpy(cam_v, v0, sizeof(cam_v));
+  /* remember where "straight ahead" is for the next frame */
+  for (int axis = 0; axis < 3; axis++) {
+    float len = 0, dot = 0;
+    for (int r = 0; r < 3; r++) {
+      len += cam_m[r][axis] * cam_m[r][axis];
+      dot += cam_m[r][axis] * ((r == 2 ? 10.0f : 0.0f) - v0[r]);
+    }
+    anchor[axis] = p[axis] + (len > 0.01f ? dot / len : 0.0f);
+  }
+  return true;
+}
+
+static bool find_camera(int w, int h, float focal) {
+  if (camera_from(anchor, w, h, focal))
+    return true;
+  for (int i = 0; i < CORONAS; i++) {
+    float p[3];
+    memcpy(p, coronas + i * STRIDE, sizeof(p));
+    if (camera_from(p, w, h, focal))
+      return true;
+  }
+  return false;
+}
+
+/* pick the lit coronas that matter most and move them into view space */
 static int collect(int w, int h, float focal, float *lp, float *lc) {
-  float dist[MAX_LIGHTS];
+  float score[MAX_LIGHTS];
   int n = 0;
+  if (!find_camera(w, h, focal))
+    return 0;
   for (int i = 0; i < CORONAS; i++) {
     const uint8_t *c = coronas + i * STRIDE;
-    float p[3], s[3], sw, sh, size;
-    /* a registered world light; its glow may be faded out, so ignore that */
+    float p[3], v[3], size;
+    /* 59 = intensity, 63 = registered this frame */
     if (c[63] != 1 || !c[59])
       continue;
     memcpy(p, c, sizeof(p));
     memcpy(&size, c + 32, sizeof(size));
     if (p[2] > 400.0f || (fabsf(p[0]) < 5.0f && fabsf(p[1]) < 5.0f))
       continue; /* sun, moon and screen-space flares */
-    if (!to_screen(p, s, &sw, &sh, false, false) || s[2] > 80.0f)
-      continue;
+    for (int r = 0; r < 3; r++)
+      v[r] = cam_v[r] + cam_m[r][0] * (p[0] - cam_p[0]) +
+             cam_m[r][1] * (p[1] - cam_p[1]) + cam_m[r][2] * (p[2] - cam_p[2]);
+    float radius = 4.0f + 8.0f * size;
+    if (radius > 26.0f) radius = 26.0f;
+    float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (d > 70.0f || v[2] < -radius)
+      continue; /* too far, or cannot reach anything on screen */
     int k = n;
     if (n == MAX_LIGHTS) {
       k = 0;
       for (int j = 1; j < n; j++)
-        if (dist[j] > dist[k]) k = j;
-      if (dist[k] <= s[2]) continue;
+        if (score[j] > score[k]) k = j;
+      if (score[k] <= d - radius) continue;
     } else {
       n++;
     }
-    float radius = 8.0f + 6.0f * size;
-    float level = POWER * c[59] / 255.0f / 255.0f;
-    dist[k] = s[2];
-    lp[k * 4 + 0] = (s[0] - w * 0.5f) * s[2] / focal;
-    lp[k * 4 + 1] = (h * 0.5f - s[1]) * s[2] / focal;
-    lp[k * 4 + 2] = s[2];
-    lp[k * 4 + 3] = radius > 30.0f ? 30.0f : radius;
+    float fade = d > 50.0f ? (70.0f - d) / 20.0f : 1.0f; /* no popping */
+    float small = size < 1.0f ? 0.5f : 1.0f; /* signals and tail lights */
+    float level = POWER * fade * small * c[59] / 255.0f / 255.0f;
+    score[k] = d - radius;
+    memcpy(lp + k * 4, v, sizeof(v));
+    lp[k * 4 + 3] = radius;
     for (int j = 0; j < 3; j++)
       lc[k * 3 + j] = c[56 + j] * level;
   }
