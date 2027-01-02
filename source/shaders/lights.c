@@ -170,7 +170,7 @@ void lights_frame(EGLDisplay dpy, EGLSurface surf) {
   EGLint w = 0, h = 0;
   int mode = config.light_debug;
 
-  if (mode < 1 || mode > 2 || !coronas || !near_z || !far_z || !fov || !to_screen)
+  if (mode != 1 || !coronas || !near_z || !far_z || !fov || !to_screen)
     return;
   eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
   eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
