@@ -46,6 +46,7 @@ typedef struct {
   int ps2_color_filter;    // #3: PS2 color-grade filter in CPostEffects::MobileRender
   int light_debug;           // 1 = log coronas, hide headlight pools
   int shadows;               // 0 off, 1 sun shadows, 2 debug view
+  int flat_light, soft_baked, no_specular; // shader options, 0 = vanilla
   int bloom;                 // bloom level 0-4 (source/shaders/bloom.c)
   // Gameplay-feel fixes (Vita Category A). 1 = fix applied, 0 = stock. Default 0.
   int sprint_any_surface;    // SurfaceInfos_c::CantSprintOn -> ret0 (sprint on sand/grass)
