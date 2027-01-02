@@ -1,5 +1,7 @@
 /* trace.c -- watch the game's GL calls to find where the 3D scene is finished */
 #include <GLES3/gl3.h>
+#include "../config.h"
+#include "bloom.h"
 #include "lights.h"
 #include "shadows.h"
 #include "trace.h"
@@ -37,6 +39,8 @@ void trace_BindFramebuffer(GLenum target, GLuint next) {
   if (!done && cur && cur == scene_fb && (GLuint)cur != next && draws > 30) {
     done = 1;
     shadows_apply(cur);
+    if (config.bloom)
+      bloom_apply(cur, config.bloom);
     lights_apply(cur);
   }
   glBindFramebuffer(target, next);
