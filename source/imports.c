@@ -49,6 +49,7 @@
 #include "config.h"
 #include "shaders/bloom.h"
 #include "shaders/lights.h"
+#include "shaders/trace.h"
 #include "so_util.h"
 #include "util.h"
 #include "libc_shim.h"
@@ -206,6 +207,7 @@ static void glDeleteProgram_c(GLuint p) {
 
 // Invalidate the GL state cache at each presentation boundary.
 static unsigned int eglSwapBuffers_cache(void *display, void *surface) {
+  trace_frame();
   lights_frame((EGLDisplay)display, (EGLSurface)surface);
   if (config.bloom)
     bloom_apply((EGLDisplay)display, (EGLSurface)surface, config.bloom);
@@ -800,14 +802,14 @@ DynLibFunction dynlib_functions[] = {
   { "glAttachShader", (uintptr_t)&glAttachShader },
   { "glBindAttribLocation", (uintptr_t)&glBindAttribLocation },
   { "glBindBuffer", (uintptr_t)&glBindBuffer },
-  { "glBindFramebuffer", (uintptr_t)&glBindFramebuffer },
+  { "glBindFramebuffer", (uintptr_t)&trace_BindFramebuffer },
   { "glBindRenderbuffer", (uintptr_t)&glBindRenderbuffer },
   { "glBindTexture", (uintptr_t)&glBindTexture_c },
   { "glBlendFunc", (uintptr_t)&glBlendFunc_c },
   { "glBlendFuncSeparate", (uintptr_t)&glBlendFuncSeparate_c },
   { "glBufferData", (uintptr_t)&glBufferData_w },
   { "glCheckFramebufferStatus", (uintptr_t)&glCheckFramebufferStatus },
-  { "glClear", (uintptr_t)&glClear },
+  { "glClear", (uintptr_t)&trace_Clear },
   { "glClearColor", (uintptr_t)&glClearColor },
   { "glClearDepthf", (uintptr_t)&glClearDepthf },
   { "glClearStencil", (uintptr_t)&glClearStencil },
@@ -828,8 +830,8 @@ DynLibFunction dynlib_functions[] = {
   { "glDepthRangef", (uintptr_t)&glDepthRangef },
   { "glDisable", (uintptr_t)&glDisable_c },
   { "glDisableVertexAttribArray", (uintptr_t)&glDisableVertexAttribArray },
-  { "glDrawArrays", (uintptr_t)&glDrawArrays },
-  { "glDrawElements", (uintptr_t)&glDrawElements },
+  { "glDrawArrays", (uintptr_t)&trace_DrawArrays },
+  { "glDrawElements", (uintptr_t)&trace_DrawElements },
   { "glEnable", (uintptr_t)&glEnable_c },
   { "glEnableVertexAttribArray", (uintptr_t)&glEnableVertexAttribArray },
   { "glFinish", (uintptr_t)&glFinish },
