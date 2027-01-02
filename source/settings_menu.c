@@ -23,7 +23,8 @@
 #define PULSE_MAX_SCALE 1.08f
 #define STICK_THRESHOLD 16000
 #define STICK_DEADZONE 8000
-#define NUM_OPTION_ROWS 12
+#define NUM_OPTION_ROWS 13
+#define OPT_BLOOM 12
 #define OPT_VISIBLE_ROWS 9
 
 typedef enum {
@@ -46,6 +47,7 @@ static const char *const option_labels[NUM_OPTION_ROWS] = {
   "MOBILE WIDGETS",
   "FUZZY SEEK",
   "30 FPS CAP",
+  "BLOOM",
 };
 
 static int *option_value(int row) {
@@ -236,8 +238,19 @@ static void toggle_option(int row) {
   write_config(CONFIG_NAME);
 }
 
+static const char *const bloom_names[5] = {
+  "OFF", "LOW", "MEDIUM", "HIGH", "TEST",
+};
+
+static int bloom_level(void) {
+  return config.bloom < 0 || config.bloom > 4 ? 0 : config.bloom;
+}
+
 static void adjust_option(int row, int direction) {
-  if (row == 0)
+  if (row == OPT_BLOOM) {
+    config.bloom = (bloom_level() + (direction < 0 ? 4 : 1)) % 5;
+    write_config(CONFIG_NAME);
+  } else if (row == 0)
     step_auto_boot_delay(direction);
   else
     toggle_option(row);
@@ -319,9 +332,12 @@ static void draw_options(SDL_Renderer *ren, int w, int h, int selected) {
               row.y + (row.h - (int)(FONT_CELL_H * small_scale)) / 2,
               small_scale, option_labels[i], 230, 230, 220, 255);
 
-    if (i == 0) {
+    if (i == 0 || i == OPT_BLOOM) {
       char delay[16];
-      snprintf(delay, sizeof(delay), "%d SEC", config.auto_boot_delay);
+      if (i == 0)
+        snprintf(delay, sizeof(delay), "%d SEC", config.auto_boot_delay);
+      else
+        snprintf(delay, sizeof(delay), "%s", bloom_names[bloom_level()]);
       int value_w = text_width(delay, small_scale) +
                     (int)(32.0f * scale + 0.5f);
       SDL_Rect value_box = {
