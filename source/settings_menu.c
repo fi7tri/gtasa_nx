@@ -48,7 +48,7 @@ static const char *const option_labels[NUM_OPTION_ROWS] = {
   "FUZZY SEEK",
   "30 FPS CAP",
   "BLOOM",
-  "LIGHT DEBUG",
+  "LIGHTING",
 };
 
 static int *option_value(int row) {
@@ -64,7 +64,6 @@ static int *option_value(int row) {
   case 9: return &config.mobile_widgets;
   case 10: return &config.fuzzy_seek;
   case 11: return &config.fps_cap_30;
-  case 13: return &config.light_debug;
   default: return NULL;
   }
 }
@@ -248,9 +247,18 @@ static int bloom_level(void) {
   return config.bloom < 0 || config.bloom > 4 ? 0 : config.bloom;
 }
 
+static const char *const lighting_names[3] = { "OFF", "ON", "DEPTH" };
+
+static int lighting_mode(void) {
+  return config.light_debug < 0 || config.light_debug > 2 ? 0 : config.light_debug;
+}
+
 static void adjust_option(int row, int direction) {
   if (row == OPT_BLOOM) {
     config.bloom = (bloom_level() + (direction < 0 ? 4 : 1)) % 5;
+    write_config(CONFIG_NAME);
+  } else if (row == 13) {
+    config.light_debug = (lighting_mode() + (direction < 0 ? 2 : 1)) % 3;
     write_config(CONFIG_NAME);
   } else if (row == 0)
     step_auto_boot_delay(direction);
@@ -334,10 +342,12 @@ static void draw_options(SDL_Renderer *ren, int w, int h, int selected) {
               row.y + (row.h - (int)(FONT_CELL_H * small_scale)) / 2,
               small_scale, option_labels[i], 230, 230, 220, 255);
 
-    if (i == 0 || i == OPT_BLOOM) {
+    if (i == 0 || i == OPT_BLOOM || i == 13) {
       char delay[16];
       if (i == 0)
         snprintf(delay, sizeof(delay), "%d SEC", config.auto_boot_delay);
+      else if (i == 13)
+        snprintf(delay, sizeof(delay), "%s", lighting_names[lighting_mode()]);
       else
         snprintf(delay, sizeof(delay), "%s", bloom_names[bloom_level()]);
       int value_w = text_width(delay, small_scale) +
