@@ -45,5 +45,8 @@ void trace_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *idx
 }
 
 void trace_frame(void) {
+  /* forget last frame, or its draws trigger us before the world is drawn */
   done = 0;
+  scene_fb = 0;
+  draws = 0;
 }
