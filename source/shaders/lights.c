@@ -179,15 +179,22 @@ static bool find_camera(int w, int h, float focal) {
   return false;
 }
 
-/* pick the lit coronas that matter most and move them into view space */
-static int collect(int w, int h, float focal, float *lp, float *lc) {
-  float score[MAX_LIGHTS];
-  int n = 0;
-  if (!find_camera(w, h, focal))
-    return 0;
+/* lights are remembered between frames, so a corona that blinks for a few
+ * frames (or loses its slot) eases in and out instead of flickering */
+#define TRACKED 128
+#define HOLD 12     /* frames a vanished light stays on before fading */
+#define EASE 0.15f  /* share of the remaining change applied per frame */
+static struct light {
+  float pos[3], radius, now[3], goal[3];
+  int used, missing;
+} tracked[TRACKED];
+
+static void track(void) {
+  for (int t = 0; t < TRACKED; t++)
+    tracked[t].missing++;
   for (int i = 0; i < CORONAS; i++) {
     const uint8_t *c = coronas + i * STRIDE;
-    float p[3], v[3], size;
+    float p[3], size;
     /* 59 = intensity, 63 = registered this frame */
     if (c[63] != 1 || !c[59])
       continue;
@@ -195,16 +202,62 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
     memcpy(&size, c + 32, sizeof(size));
     if (p[2] > 400.0f || (fabsf(p[0]) < 5.0f && fabsf(p[1]) < 5.0f))
       continue; /* sun, moon and screen-space flares */
-    for (int r = 0; r < 3; r++)
-      v[r] = cam_v[r] + cam_m[r][0] * (p[0] - cam_p[0]) +
-             cam_m[r][1] * (p[1] - cam_p[1]) + cam_m[r][2] * (p[2] - cam_p[2]);
+    int hit = -1, spare = -1;
+    for (int t = 0; t < TRACKED; t++) {
+      struct light *l = &tracked[t];
+      if (!l->used) { if (spare < 0) spare = t; continue; }
+      float dx = p[0] - l->pos[0], dy = p[1] - l->pos[1], dz = p[2] - l->pos[2];
+      if (l->missing && dx * dx + dy * dy + dz * dz < 4.0f) { hit = t; break; }
+    }
+    if (hit < 0) {
+      if (spare < 0) continue;
+      hit = spare;
+      memset(&tracked[hit], 0, sizeof(tracked[hit]));
+      tracked[hit].used = 1;
+    }
+    struct light *l = &tracked[hit];
     float radius = size < 1.0f ? 8.0f + 6.0f * size : 4.0f + 8.0f * size;
-    if (radius > 26.0f) radius = 26.0f;
+    float power = size < 1.0f ? SIGNAL_POWER : POWER;
+    memcpy(l->pos, p, sizeof(p));
+    l->radius = radius > 26.0f ? 26.0f : radius;
+    l->missing = 0;
+    for (int j = 0; j < 3; j++)
+      l->goal[j] = c[56 + j] * power * c[59] / 255.0f / 255.0f;
+  }
+  for (int t = 0; t < TRACKED; t++) {
+    struct light *l = &tracked[t];
+    if (!l->used) continue;
+    float sum = 0;
+    for (int j = 0; j < 3; j++) {
+      if (l->missing > HOLD) l->goal[j] = 0;
+      l->now[j] += (l->goal[j] - l->now[j]) * EASE;
+      sum += l->now[j];
+    }
+    if (l->missing > HOLD && sum < 0.01f) l->used = 0;
+  }
+}
+
+/* pick the lights that matter most and move them into view space */
+static int collect(int w, int h, float focal, float *lp, float *lc) {
+  float score[MAX_LIGHTS];
+  int n = 0;
+  track();
+  if (!find_camera(w, h, focal))
+    return 0;
+  for (int i = 0; i < TRACKED; i++) {
+    const struct light *l = &tracked[i];
+    float v[3];
+    if (!l->used)
+      continue;
+    for (int r = 0; r < 3; r++)
+      v[r] = cam_v[r] + cam_m[r][0] * (l->pos[0] - cam_p[0]) +
+             cam_m[r][1] * (l->pos[1] - cam_p[1]) +
+             cam_m[r][2] * (l->pos[2] - cam_p[2]);
     float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if (d > 70.0f || v[2] < -radius)
+    if (d > 70.0f || v[2] < -l->radius)
       continue; /* too far, or cannot reach anything on screen */
     /* lights behind the camera give up their slot first */
-    float rank = d - radius + (v[2] < 0.0f ? 15.0f : 0.0f);
+    float rank = d - l->radius + (v[2] < 0.0f ? 15.0f : 0.0f);
     int k = n;
     if (n == MAX_LIGHTS) {
       k = 0;
@@ -215,13 +268,11 @@ static int collect(int w, int h, float focal, float *lp, float *lc) {
       n++;
     }
     float fade = d > 50.0f ? (70.0f - d) / 20.0f : 1.0f; /* no popping */
-    float power = size < 1.0f ? SIGNAL_POWER : POWER;
-    float level = power * fade * c[59] / 255.0f / 255.0f;
     score[k] = rank;
     memcpy(lp + k * 4, v, sizeof(v));
-    lp[k * 4 + 3] = radius;
+    lp[k * 4 + 3] = l->radius;
     for (int j = 0; j < 3; j++)
-      lc[k * 3 + j] = c[56 + j] * level;
+      lc[k * 3 + j] = l->now[j] * fade;
   }
   return n;
 }
