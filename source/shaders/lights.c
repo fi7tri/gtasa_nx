@@ -28,6 +28,7 @@ static void *sym(so_module *m, const char *name) {
 /* headlights: the game calls this to draw each car's road pool, and passes the
  * car's forward direction. We keep that and draw no pool. */
 #define HEADLIGHTS 20
+#define CAR_FORWARD 1.5f /* cars: lamps sit this much further ahead than on bikes */
 #define LAMP_APART 0.65f /* cars: each lamp this far from the centre line */
 #define HEAD_BACK 6.0f  /* fallback: metres from pool centre back to the lamps */
 #define HEAD_NOSE 1.5f  /* metres ahead of the vehicle's centre (cars and bikes) */
@@ -77,7 +78,9 @@ static void headlight(void *vehicle, int id, void *texture, const float *pos,
       head_count + 1 < HEADLIGHTS) {
     const float *right = (const float *)m;
     heads[head_count].cone = 0.80f; /* wider: about 37 degrees */
-    heads[head_count].power = 0.6f; /* two overlap in the middle */
+    heads[head_count].power = 0.8f; /* blended, so overlap stays gentle */
+    for (int j = 0; j < 3; j++)
+      o[j] += fwd[j] * CAR_FORWARD;
     heads[head_count + 1] = heads[head_count];
     for (int j = 0; j < 3; j++) {
       heads[head_count + 1].pos[j] = o[j] + right[j] * LAMP_APART;
@@ -141,14 +144,17 @@ static const char *FS =
   "if(lp[i].z>0.5&&distance(q,gl_FragCoord.xy)<7.0)o=vec4(1.0,0.0,0.0,1.0);}"
   "return;}"
   "if(d>=0.99999||z>90.0)discard;"
-  "vec3 sum=vec3(0.0);"
+  "vec3 keep=vec3(1.0);" /* share of the 1.5 ceiling still free */
   "for(int i=0;i<n;i++){vec3 L=lp[i].xyz-P;float r=length(L);"
   "if(r>=lp[i].w)continue;"
   "float a=clamp(1.0-(r*r)/(lp[i].w*lp[i].w),0.0,1.0);"
   "float c=dot(-L/max(r,0.001),ld[i].xyz);" /* cone: aim, edge */
   "a*=smoothstep(ld[i].w,mix(ld[i].w,1.0,0.5),c);"
-  "sum+=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);}"
-  "o=vec4(sum*gain,1.0);}";
+  "vec3 add=lc[i]*a*a*max(dot(N,L/max(r,0.001))*0.8+0.2,0.0);"
+  /* screen blend: one light is unchanged, overlaps level off, and the
+   * result does not depend on the order of the lights */
+  "keep*=1.0-clamp(add/1.5,0.0,1.0);}"
+  "o=vec4((1.0-keep)*1.5*gain,1.0);}";
 
 static GLuint prog, vao, tex, fbo;
 static GLint ures, ucam, ulp, ulc, uld, un, uview, ugain, ok;
