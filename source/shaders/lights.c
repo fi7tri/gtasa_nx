@@ -28,7 +28,8 @@ static void *sym(so_module *m, const char *name) {
 /* headlights: the game calls this to draw each car's road pool, and passes the
  * car's forward direction. We keep that and draw no pool. */
 #define HEADLIGHTS 12
-#define HEAD_BACK 7.0f  /* metres from pool centre back to the car's lamps */
+#define HEAD_BACK 6.0f  /* fallback: metres from pool centre back to the lamps */
+#define HEAD_NOSE 1.5f  /* metres ahead of the vehicle's centre (cars and bikes) */
 #define HEAD_RANGE 30.0f
 #define HEAD_POWER 1.3f
 static struct { float pos[3], dir[3]; } heads[HEADLIGHTS];
@@ -41,12 +42,32 @@ static void headlight(void *vehicle, int id, void *texture, const float *pos,
   if (head_count >= HEADLIGHTS || len < 0.01f)
     return;
   float x = front_x / len, y = front_y / len;
-  heads[head_count].pos[0] = pos[0] - x * HEAD_BACK;
-  heads[head_count].pos[1] = pos[1] - y * HEAD_BACK;
-  heads[head_count].pos[2] = pos[2] + 0.2f;
-  heads[head_count].dir[0] = x * 0.98f;
-  heads[head_count].dir[1] = y * 0.98f;
-  heads[head_count].dir[2] = -0.2f;
+  float *o = heads[head_count].pos, *d = heads[head_count].dir;
+  /* CPlaceable keeps its matrix pointer at 0x18; forward is at 16, position
+   * at 48. Checked against the game's own values before we trust it. */
+  uintptr_t m = vehicle ? *(const uintptr_t *)((const uint8_t *)vehicle + 0x18) : 0;
+  const float *fwd = 0, *at = 0;
+  if (m > 0x10000 && !(m & 3)) {
+    fwd = (const float *)(m + 16);
+    at = (const float *)(m + 48);
+    if (!(fwd[0] * x + fwd[1] * y > 0.7f && fabsf(at[0] - pos[0]) < 20.0f &&
+          fabsf(at[1] - pos[1]) < 20.0f && fabsf(at[2] - pos[2]) < 5.0f))
+      at = 0;
+  }
+  if (at) {
+    for (int j = 0; j < 3; j++)
+      o[j] = at[j] + fwd[j] * HEAD_NOSE;
+    d[0] = fwd[0];
+    d[1] = fwd[1];
+    d[2] = fwd[2] - 0.12f; /* dipped a little, follows slopes */
+  } else {
+    o[0] = pos[0] - x * HEAD_BACK;
+    o[1] = pos[1] - y * HEAD_BACK;
+    o[2] = pos[2] - 1.0f;
+    d[0] = x;
+    d[1] = y;
+    d[2] = -0.12f;
+  }
   head_count++;
 }
 
@@ -318,8 +339,8 @@ static void collect(int w, int h, float focal, struct picked *o) {
   track();
   if (!find_camera(w, h, focal))
     return;
-  for (int i = 0; i < cars; i++) /* about 35 degrees each side, forward */
-    pick(o, heads[i].pos, heads[i].dir, HEAD_RANGE, 0.82f, warm);
+  for (int i = 0; i < cars; i++) /* about 28 degrees each side, forward */
+    pick(o, heads[i].pos, heads[i].dir, HEAD_RANGE, 0.88f, warm);
   for (int i = 0; i < TRACKED; i++) {
     const struct light *l = &tracked[i];
     int own_lamp = 0;
@@ -328,7 +349,7 @@ static void collect(int w, int h, float focal, struct picked *o) {
     /* the cone above replaces the small coronas on a car's own headlamps */
     for (int j = 0; j < cars && l->radius < 14.0f; j++) {
       float dx = l->pos[0] - heads[j].pos[0], dy = l->pos[1] - heads[j].pos[1];
-      if (dx * dx + dy * dy < 4.0f && l->now[1] > l->now[0] * 0.6f)
+      if (dx * dx + dy * dy < 9.0f && l->now[1] > l->now[0] * 0.6f)
         own_lamp = 1;
     }
     if (!own_lamp) /* about 70 degrees each side, downward */
